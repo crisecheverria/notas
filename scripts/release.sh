@@ -12,8 +12,9 @@
 #   SIGN_IDENTITY   "Developer ID Application: Name (TEAMID)" for a signed build
 #   NOTARY_PROFILE  notarytool keychain profile; notarizes when set
 #
-# Without a Developer ID identity the DMG is unsigned and macOS shows a
-# warning on first launch, so the script refuses unless --allow-unsigned.
+# Before building, the script checks that the signing identity exists and the
+# notarytool profile works. Without both, the DMG would trigger a macOS warning
+# on first launch, so the script refuses unless --allow-unsigned.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -47,18 +48,40 @@ if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   exit 1
 fi
 
-SIGNED=1
-if [[ -z "${SIGN_IDENTITY:-}" ]]; then
-  SIGNED=0
-  if [[ $ALLOW_UNSIGNED -ne 1 ]]; then
-    echo "SIGN_IDENTITY is not set, so the DMG would be unsigned and macOS would warn users." >&2
-    echo "Set SIGN_IDENTITY (and NOTARY_PROFILE), or pass --allow-unsigned." >&2
+# Preflight: fail now, before the long build, if signing or notarization
+# cannot work.
+SIGNED=0
+NOTARIZED=0
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+  SIGNED=1
+  if ! security find-identity -v -p codesigning | grep -qF "\"$SIGN_IDENTITY\""; then
+    echo "signing identity not found in your keychain: $SIGN_IDENTITY" >&2
+    echo "available identities:" >&2
+    security find-identity -v -p codesigning >&2
     exit 1
   fi
+  if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+      echo "notarytool profile '$NOTARY_PROFILE' not found or not working." >&2
+      echo "Create it once with:" >&2
+      echo "  xcrun notarytool store-credentials \"$NOTARY_PROFILE\" --apple-id <email> --team-id <TEAMID>" >&2
+      exit 1
+    fi
+    NOTARIZED=1
+  fi
+fi
+if [[ $NOTARIZED -eq 0 && $ALLOW_UNSIGNED -ne 1 ]]; then
+  if [[ $SIGNED -eq 0 ]]; then
+    echo "SIGN_IDENTITY is not set, so the DMG would be unsigned and macOS would warn users." >&2
+  else
+    echo "NOTARY_PROFILE is not set, so the DMG would be signed but not notarized and macOS would warn users." >&2
+  fi
+  echo "Set SIGN_IDENTITY and NOTARY_PROFILE, or pass --allow-unsigned to publish it anyway." >&2
+  exit 1
 fi
 
 ARGS=(--universal --dmg)
-[[ -n "${NOTARY_PROFILE:-}" && $SIGNED -eq 1 ]] && ARGS+=(--notarize)
+[[ $NOTARIZED -eq 1 ]] && ARGS+=(--notarize)
 ./scripts/bundle-macos.sh "${ARGS[@]}"
 
 DMG="target/bundle/Notas.dmg"
@@ -70,11 +93,10 @@ NOTES_FILE="$(mktemp)"
   echo
   [[ -n "$NOTES" ]] && { echo "$NOTES"; echo; }
   echo "**Install:** open \`Notas.dmg\` and drag Notas to Applications."
-  if [[ $SIGNED -eq 1 && -n "${NOTARY_PROFILE:-}" ]]; then
+  if [[ $NOTARIZED -eq 1 ]]; then
     echo
     echo "Signed with a Developer ID and notarized by Apple, so it opens normally on first launch."
-  fi
-  if [[ $SIGNED -eq 0 ]]; then
+  else
     echo
     echo "This build is not notarized yet. On first launch, right-click the app and choose **Open**,"
     echo "or run \`xattr -dr com.apple.quarantine /Applications/Notas.app\`."
