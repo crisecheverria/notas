@@ -1,4 +1,5 @@
 mod app;
+mod finder;
 mod watcher;
 
 use gpui_kit::component::{Theme, ThemeMode};
@@ -19,6 +20,7 @@ actions!(
         DeleteNote,
         TogglePin,
         ShowMcp,
+        OpenFinder,
     ]
 );
 
@@ -65,6 +67,7 @@ fn main() {
                 Menu {
                     name: "View".into(),
                     items: vec![
+                        MenuItem::action("Quick Open…", OpenFinder),
                         MenuItem::action("Search Notes", FocusSearch),
                         MenuItem::action("Toggle Dark Mode", ToggleTheme),
                     ],
@@ -104,6 +107,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-,", ShowMcp, None),
+        KeyBinding::new("cmd-p", OpenFinder, None),
         KeyBinding::new("cmd-n", NewNote, None),
         KeyBinding::new("cmd-s", SaveNote, None),
         KeyBinding::new("cmd-e", TogglePreview, None),

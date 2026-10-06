@@ -16,9 +16,11 @@ use gpui_kit::*;
 use notas_core::{NewNote, NoteFilter, NoteMeta, NoteUpdate, Notebook, SortBy, Vault};
 
 use crate::watcher::VaultWatcher;
+
+mod finder_ui;
 use crate::{
-    DeleteNote, FocusSearch, NewNote as NewNoteAction, SaveNote, ShowMcp, TogglePin, TogglePreview,
-    ToggleSplit, ToggleTheme,
+    DeleteNote, FocusSearch, NewNote as NewNoteAction, OpenFinder, SaveNote, ShowMcp, TogglePin,
+    TogglePreview, ToggleSplit, ToggleTheme,
 };
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
@@ -70,6 +72,7 @@ pub struct NotasApp {
     new_notebook: Entity<InputState>,
     adding_notebook: bool,
     show_mcp: bool,
+    finder: Option<finder_ui::Finder>,
     editor: Entity<EditorState>,
 
     autosave: Option<Task<()>>,
@@ -78,6 +81,7 @@ pub struct NotasApp {
     link_tx: Arc<Mutex<mpsc::Sender<String>>>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
+    _finder_keys: Subscription,
 }
 
 impl NotasApp {
@@ -185,6 +189,17 @@ impl NotasApp {
             }
         });
 
+        // The finder must see ↑/↓/Enter/Esc before its text input does, so it
+        // listens to keystrokes ahead of normal dispatch.
+        let weak = cx.entity().downgrade();
+        let finder_keys = cx.intercept_keystrokes(move |event, window, cx| {
+            if let Some(app) = weak.upgrade()
+                && app.update(cx, |app, cx| app.finder_key(event, window, cx))
+            {
+                cx.stop_propagation();
+            }
+        });
+
         let mut this = Self {
             vault: vault.clone(),
             focus_handle: cx.focus_handle(),
@@ -204,6 +219,8 @@ impl NotasApp {
             new_notebook,
             adding_notebook: false,
             show_mcp: false,
+            finder: None,
+            _finder_keys: finder_keys,
             editor,
             autosave: None,
             link_tx: Arc::new(Mutex::new(link_tx)),
@@ -1406,6 +1423,7 @@ impl Render for NotasApp {
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_toggle_pin))
             .on_action(cx.listener(Self::on_show_mcp))
+            .on_action(cx.listener(Self::on_open_finder))
             .relative()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -1429,6 +1447,7 @@ impl Render for NotasApp {
             )
             .child(self.render_status_bar(cx))
             .children(self.show_mcp.then(|| self.render_mcp_panel(cx)))
+            .children(self.finder.is_some().then(|| self.render_finder(cx)))
     }
 }
 

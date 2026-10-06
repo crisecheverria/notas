@@ -11,3 +11,4 @@ gpui-kit.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 notify.workspace = true
+nucleo-matcher = "0.3"
