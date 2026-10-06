@@ -98,6 +98,19 @@ cargo test --workspace            # run the tests
 
 The script needs `rsvg-convert` (`brew install librsvg`) to render the icon. The bundle includes `notas-mcp`, and Spotlight and Raycast can launch the app. It is ad-hoc signed, which is enough for a locally built app.
 
+### Release a download
+
+Public downloads live in a separate repo, [`crisecheverria/notas-releases`](https://github.com/crisecheverria/notas-releases), and the landing page is at `cristianecheverria.com/notas`.
+
+```bash
+# bump `version` in Cargo.toml, commit, then:
+export SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+export NOTARY_PROFILE="notas-notary"       # created with `xcrun notarytool store-credentials`
+./scripts/release.sh                       # universal build, sign, notarize, publish Notas.dmg
+```
+
+`scripts/bundle-macos.sh --universal --dmg [--notarize]` builds the DMG on its own (`target/bundle/Notas.dmg`). Without a Developer ID identity the build is ad-hoc signed, so macOS warns on first launch; `release.sh` refuses to publish that unless you pass `--allow-unsigned`.
+
 ## Connect agents (MCP)
 
 `notas-mcp` is a stdio server: your MCP client starts it on demand, so there is no port or password. The in-app panel (`⌘,`) shows the exact path and a copy-ready config.
