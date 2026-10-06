@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds Notas.app (release) and optionally packages or installs it.
+# Builds Notas.app (release, Apple Silicon only) and optionally packages or installs it.
 #
 #   scripts/bundle-macos.sh                      # build target/bundle/Notas.app
 #   scripts/bundle-macos.sh --install            # ...and copy it to /Applications
 #   scripts/bundle-macos.sh --install --dir ~/Applications
-#   scripts/bundle-macos.sh --universal --dmg    # arm64 + x86_64, packaged as Notas.dmg
-#   scripts/bundle-macos.sh --universal --dmg --notarize
+#   scripts/bundle-macos.sh --dmg                # packaged as Notas.dmg
+#   scripts/bundle-macos.sh --dmg --notarize
 #
 # Environment:
 #   SIGN_IDENTITY   codesigning identity, e.g. "Developer ID Application: Name (TEAMID)".
@@ -21,14 +21,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 INSTALL=0
-UNIVERSAL=0
 DMG=0
 NOTARIZE=0
 DEST="/Applications"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --install) INSTALL=1 ;;
-    --universal) UNIVERSAL=1 ;;
     --dmg) DMG=1 ;;
     --notarize) NOTARIZE=1 ;;
     --dir) DEST="$2"; shift ;;
@@ -51,22 +49,9 @@ VERSION="$(cargo metadata --no-deps --format-version 1 \
 export MACOSX_DEPLOYMENT_TARGET=13.0
 
 echo "==> Building release binaries"
-if [[ $UNIVERSAL -eq 1 ]]; then
-  for triple in aarch64-apple-darwin x86_64-apple-darwin; do
-    echo "    -> $triple"
-    cargo build --release -p notas -p notas-mcp --target "$triple"
-  done
-  BIN_DIR="$ROOT/target/universal/release"
-  mkdir -p "$BIN_DIR"
-  for bin in notas notas-mcp; do
-    lipo -create -output "$BIN_DIR/$bin" \
-      "target/aarch64-apple-darwin/release/$bin" \
-      "target/x86_64-apple-darwin/release/$bin"
-  done
-else
-  cargo build --release -p notas -p notas-mcp
-  BIN_DIR="$ROOT/target/release"
-fi
+TRIPLE=aarch64-apple-darwin
+cargo build --release -p notas -p notas-mcp --target "$TRIPLE"
+BIN_DIR="$ROOT/target/$TRIPLE/release"
 
 APP="$ROOT/target/bundle/Notas.app"
 rm -rf "$APP"

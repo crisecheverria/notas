@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a universal Notas.dmg and publishes it as a GitHub release on the
+# Builds an Apple Silicon Notas.dmg and publishes it as a GitHub release on the
 # public releases repo, so the landing page can link to
 #   https://github.com/<repo>/releases/latest/download/Notas.dmg
 #
@@ -80,7 +80,7 @@ if [[ $NOTARIZED -eq 0 && $ALLOW_UNSIGNED -ne 1 ]]; then
   exit 1
 fi
 
-ARGS=(--universal --dmg)
+ARGS=(--dmg)
 [[ $NOTARIZED -eq 1 ]] && ARGS+=(--notarize)
 ./scripts/bundle-macos.sh "${ARGS[@]}"
 
@@ -89,7 +89,7 @@ SHA="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
 
 NOTES_FILE="$(mktemp)"
 {
-  echo "Notas $VERSION for macOS (Apple Silicon and Intel, macOS 13 or later)."
+  echo "Notas $VERSION for Apple Silicon Macs (macOS 13 or later)."
   echo
   [[ -n "$NOTES" ]] && { echo "$NOTES"; echo; }
   echo "**Install:** open \`Notas.dmg\` and drag Notas to Applications."

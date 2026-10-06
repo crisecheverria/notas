@@ -106,10 +106,10 @@ Public downloads live in a separate repo, [`crisecheverria/notas-releases`](http
 # bump `version` in Cargo.toml, commit, then:
 export SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
 export NOTARY_PROFILE="notas-notary"       # created with `xcrun notarytool store-credentials`
-./scripts/release.sh                       # universal build, sign, notarize, publish Notas.dmg
+./scripts/release.sh                       # Apple Silicon build, sign, notarize, publish Notas.dmg
 ```
 
-`scripts/bundle-macos.sh --universal --dmg [--notarize]` builds the DMG on its own (`target/bundle/Notas.dmg`). Without a Developer ID identity the build is ad-hoc signed, so macOS warns on first launch; `release.sh` refuses to publish that unless you pass `--allow-unsigned`.
+`scripts/bundle-macos.sh --dmg [--notarize]` builds the DMG on its own (`target/bundle/Notas.dmg`). Without a Developer ID identity the build is ad-hoc signed, so macOS warns on first launch; `release.sh` refuses to publish that unless you pass `--allow-unsigned`.
 
 ## Connect agents (MCP)
 
