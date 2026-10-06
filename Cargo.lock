@@ -4155,10 +4155,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "dirs 6.0.0",
  "gpui-kit",
  "notas-core",
  "notify",
  "nucleo-matcher",
+ "serde",
  "serde_json",
 ]
 

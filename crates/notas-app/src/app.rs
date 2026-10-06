@@ -16,12 +16,14 @@ use gpui_kit::*;
 use notas_core::{NewNote, NoteFilter, NoteMeta, NoteUpdate, Notebook, SortBy, Vault};
 
 use crate::markdown::preview_markdown;
+use crate::vim::Vim;
 use crate::watcher::VaultWatcher;
 
 mod finder_ui;
+mod vim_ui;
 use crate::{
-    DeleteNote, FocusSearch, NewNote as NewNoteAction, OpenFinder, SaveNote, ShowMcp, TogglePin,
-    TogglePreview, ToggleSplit, ToggleTheme,
+    DeleteNote, FocusSearch, NewNote as NewNoteAction, OpenFinder, SaveNote, ShowMcp,
+    ToggleFullWidth, TogglePin, TogglePreview, ToggleSplit, ToggleTheme, ToggleVim,
 };
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
@@ -74,6 +76,10 @@ pub struct NotasApp {
     adding_notebook: bool,
     show_mcp: bool,
     finder: Option<finder_ui::Finder>,
+    vim: Vim,
+    vim_enabled: bool,
+    /// Hides the sidebar and note list so the editor spans the window.
+    full_width: bool,
     editor: Entity<EditorState>,
 
     autosave: Option<Task<()>>,
@@ -195,7 +201,9 @@ impl NotasApp {
         let weak = cx.entity().downgrade();
         let finder_keys = cx.intercept_keystrokes(move |event, window, cx| {
             if let Some(app) = weak.upgrade()
-                && app.update(cx, |app, cx| app.finder_key(event, window, cx))
+                && app.update(cx, |app, cx| {
+                    app.finder_key(event, window, cx) || app.vim_key(event, window, cx)
+                })
             {
                 cx.stop_propagation();
             }
@@ -221,6 +229,9 @@ impl NotasApp {
             adding_notebook: false,
             show_mcp: false,
             finder: None,
+            vim: Vim::new(),
+            vim_enabled: crate::settings::Settings::load().vim,
+            full_width: false,
             _finder_keys: finder_keys,
             editor,
             autosave: None,
@@ -368,6 +379,7 @@ impl NotasApp {
         });
         self.dirty = false;
         self.autosave = None;
+        self.vim.reset();
         cx.notify();
     }
 
@@ -710,6 +722,23 @@ impl NotasApp {
         self.status = format!("Attached {} image(s)", saved.len()).into();
         cx.notify();
         true
+    }
+
+    fn on_toggle_full_width(
+        &mut self,
+        _: &ToggleFullWidth,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.full_width = !self.full_width;
+        if self.full_width && self.open.is_some() {
+            if self.mode == ViewMode::Preview {
+                self.mode = ViewMode::Split;
+            }
+            self.editor
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
+        cx.notify();
     }
 
     fn on_show_mcp(&mut self, _: &ShowMcp, _: &mut Window, cx: &mut Context<Self>) {
@@ -1084,6 +1113,24 @@ impl NotasApp {
             .border_b_1()
             .border_color(theme.border)
             .child(
+                Button::new("full-width")
+                    .ghost()
+                    .small()
+                    .icon(if self.full_width {
+                        IconName::PanelLeftOpen
+                    } else {
+                        IconName::PanelLeftClose
+                    })
+                    .tooltip(if self.full_width {
+                        "Show sidebar and note list (⌘⇧D)"
+                    } else {
+                        "Full width: hide sidebar and note list (⌘⇧D)"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.on_toggle_full_width(&ToggleFullWidth, window, cx)
+                    })),
+            )
+            .child(
                 h_flex()
                     .flex_1()
                     .gap_1()
@@ -1402,6 +1449,14 @@ impl NotasApp {
             .border_color(theme.status_bar_border)
             .text_color(theme.muted_foreground)
             .child(div().flex_1().truncate().child(self.status.clone()))
+            .when(self.vim_enabled, |d| {
+                d.child(
+                    div()
+                        .font_semibold()
+                        .text_color(theme.primary)
+                        .child(self.vim.label()),
+                )
+            })
             .when_some(self.open.as_ref(), |d, open| {
                 d.child(open.path.clone())
                     .child(format!("{words} words"))
@@ -1425,27 +1480,39 @@ impl Render for NotasApp {
             .on_action(cx.listener(Self::on_toggle_pin))
             .on_action(cx.listener(Self::on_show_mcp))
             .on_action(cx.listener(Self::on_open_finder))
+            .on_action(cx.listener(Self::on_toggle_vim))
+            .on_action(cx.listener(Self::on_toggle_full_width))
             .relative()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("main")
-                        .child(
-                            resizable_panel()
-                                .size(px(230.))
-                                .size_range(px(160.)..px(400.))
-                                .child(self.render_sidebar(cx)),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size(px(320.))
-                                .size_range(px(220.)..px(560.))
-                                .child(self.render_note_list(cx)),
-                        )
-                        .child(resizable_panel().child(self.render_editor(cx))),
-                ),
-            )
+            .child(if self.full_width {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_editor(cx))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        h_resizable("main")
+                            .child(
+                                resizable_panel()
+                                    .size(px(230.))
+                                    .size_range(px(160.)..px(400.))
+                                    .child(self.render_sidebar(cx)),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size(px(320.))
+                                    .size_range(px(220.)..px(560.))
+                                    .child(self.render_note_list(cx)),
+                            )
+                            .child(resizable_panel().child(self.render_editor(cx))),
+                    )
+                    .into_any_element()
+            })
             .child(self.render_status_bar(cx))
             .children(self.show_mcp.then(|| self.render_mcp_panel(cx)))
             .children(self.finder.is_some().then(|| self.render_finder(cx)))

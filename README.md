@@ -18,6 +18,15 @@ Notes live in `~/Notas` by default; set `NOTAS_DIR` (or pass `--vault <dir>` to 
 cargo run --release -p notas
 ```
 
+## Vim mode
+
+Optional, off by default. Toggle with `⌘⇧V` (or **View → Toggle Vim Mode**, or `>` Toggle Vim mode in the `⌘P` palette); the choice is remembered in `~/Library/Application Support/Notas/settings.json`. The status bar shows the mode.
+
+- **Insert** (typing as usual) ↔ **Normal** with `Esc`; from Normal: `i a I A o O` to insert, `v` / `V` for Visual.
+- Motions: `h j k l w b e W B E 0 ^ $ gg G { } f F t T ; ,` with counts (`3w`).
+- Operators: `d c y` + motion or text object (`iw aw i" i( i[ i{`), `dd cc yy`, and `x X D C s S Y p P J r ~ u Ctrl-R`.
+- Not included: `.` repeat, `/` search, `:` commands, macros, registers. Use `⌘S`, `⌘P` and `⌘K` instead.
+
 ## Install as a macOS app
 
 ```bash
@@ -40,4 +49,4 @@ The app watches the vault, so agent edits appear live.
 
 ## Shortcuts
 
-`⌘N` new note · `⌘K` search · `⌘E` toggle preview · `⌘\` split view · `⌘⇧P` pin · `⌘⇧L` dark mode · `⌘S` save now (autosave is on)
+`⌘⇧D` full width (hide sidebar and note list) · `⌘N` new note · `⌘K` search · `⌘E` toggle preview · `⌘\` split view · `⌘⇧P` pin · `⌘⇧L` dark mode · `⌘S` save now (autosave is on)

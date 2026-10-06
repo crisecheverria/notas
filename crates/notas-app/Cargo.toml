@@ -12,3 +12,5 @@ chrono.workspace = true
 serde_json.workspace = true
 notify.workspace = true
 nucleo-matcher = "0.3"
+serde.workspace = true
+dirs.workspace = true

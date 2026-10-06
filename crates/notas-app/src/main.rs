@@ -1,6 +1,8 @@
 mod app;
 mod finder;
 mod markdown;
+mod settings;
+mod vim;
 mod watcher;
 
 use gpui_kit::component::{Theme, ThemeMode};
@@ -22,6 +24,8 @@ actions!(
         TogglePin,
         ShowMcp,
         OpenFinder,
+        ToggleVim,
+        ToggleFullWidth,
     ]
 );
 
@@ -71,6 +75,8 @@ fn main() {
                         MenuItem::action("Quick Open…", OpenFinder),
                         MenuItem::action("Search Notes", FocusSearch),
                         MenuItem::action("Toggle Dark Mode", ToggleTheme),
+                        MenuItem::action("Toggle Vim Mode", ToggleVim),
+                        MenuItem::action("Toggle Full Width", ToggleFullWidth),
                     ],
                     disabled: false,
                 },
@@ -109,6 +115,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-,", ShowMcp, None),
         KeyBinding::new("cmd-p", OpenFinder, None),
+        KeyBinding::new("cmd-shift-v", ToggleVim, None),
+        KeyBinding::new("cmd-shift-d", ToggleFullWidth, None),
         KeyBinding::new("cmd-n", NewNote, None),
         KeyBinding::new("cmd-s", SaveNote, None),
         KeyBinding::new("cmd-e", TogglePreview, None),
