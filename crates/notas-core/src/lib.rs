@@ -77,7 +77,7 @@ impl Note {
             created: self.created,
             updated: self.updated,
             path: self.path.clone(),
-            excerpt: excerpt(&self.body),
+            excerpt: excerpt(&self.body, &self.title),
         }
     }
 }
@@ -738,11 +738,15 @@ pub fn slugify(title: &str) -> String {
     }
 }
 
-fn excerpt(body: &str) -> String {
+/// First meaningful line of the body for list previews. A leading heading
+/// that just repeats the title is skipped, so the preview adds information.
+fn excerpt(body: &str, title: &str) -> String {
+    let title = title.trim();
     body.lines()
         .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("```"))
-        .map(|l| l.trim_start_matches(['#', '>', '-', '*', ' ']).to_string())
+        .filter(|l| !l.is_empty() && !l.starts_with("```"))
+        .map(|l| l.trim_start_matches(['#', '>', '-', '*', ' ']).trim())
+        .find(|l| !l.is_empty() && !l.eq_ignore_ascii_case(title))
         .unwrap_or_default()
         .chars()
         .take(140)

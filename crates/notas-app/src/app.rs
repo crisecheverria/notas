@@ -962,6 +962,7 @@ impl NotasApp {
                         let id = note.id.clone();
                         v_flex()
                             .id(ix)
+                            .w_full()
                             .h(px(92.))
                             .px_4()
                             .py_2p5()

@@ -159,3 +159,24 @@ fn attachments_are_deduplicated_and_linked_relatively() {
     // Attachments never show up as notes or notebooks.
     assert!(v.notebooks().unwrap().is_empty());
 }
+
+#[test]
+fn excerpt_skips_a_heading_that_repeats_the_title() {
+    let (_d, v) = vault();
+    let note = v
+        .create_note(new(
+            "Weekly review",
+            "# Weekly review\n\n## Wins\n\n- shipped",
+            "Inbox",
+            &[],
+        ))
+        .unwrap();
+    // The title heading is skipped; the next heading is the first real content.
+    assert_eq!(note.meta().excerpt, "Wins");
+    let plain = v
+        .create_note(new("Todo", "buy milk", "Inbox", &[]))
+        .unwrap();
+    assert_eq!(plain.meta().excerpt, "buy milk");
+    let only_title = v.create_note(new("Solo", "# Solo", "Inbox", &[])).unwrap();
+    assert_eq!(only_title.meta().excerpt, "");
+}
