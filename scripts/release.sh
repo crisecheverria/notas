@@ -70,6 +70,10 @@ NOTES_FILE="$(mktemp)"
   echo
   [[ -n "$NOTES" ]] && { echo "$NOTES"; echo; }
   echo "**Install:** open \`Notas.dmg\` and drag Notas to Applications."
+  if [[ $SIGNED -eq 1 && -n "${NOTARY_PROFILE:-}" ]]; then
+    echo
+    echo "Signed with a Developer ID and notarized by Apple, so it opens normally on first launch."
+  fi
   if [[ $SIGNED -eq 0 ]]; then
     echo
     echo "This build is not notarized yet. On first launch, right-click the app and choose **Open**,"
