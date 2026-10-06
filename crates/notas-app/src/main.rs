@@ -1,5 +1,6 @@
 mod app;
 mod finder;
+mod glass;
 mod markdown;
 mod settings;
 mod vim;
@@ -103,7 +104,8 @@ fn main() {
                 if std::env::var("NOTAS_THEME").as_deref() == Ok("dark") {
                     Theme::change(ThemeMode::Dark, Some(window), cx);
                 }
-                cx.new(|cx| NotasApp::new(vault, window, cx))
+                let glass = glass::install(window);
+                cx.new(|cx| NotasApp::new(vault, glass, window, cx))
             })
             .expect("failed to open the Notas window");
             cx.activate(true);

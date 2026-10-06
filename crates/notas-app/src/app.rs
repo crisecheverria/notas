@@ -80,6 +80,8 @@ pub struct NotasApp {
     vim_enabled: bool,
     /// Hides the sidebar and note list so the editor spans the window.
     full_width: bool,
+    /// Liquid Glass backdrop is active, so side panels draw translucent.
+    glass: bool,
     editor: Entity<EditorState>,
 
     autosave: Option<Task<()>>,
@@ -92,7 +94,7 @@ pub struct NotasApp {
 }
 
 impl NotasApp {
-    pub fn new(vault: Arc<Vault>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(vault: Arc<Vault>, glass: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search  (tag:x  book:y  status:active)")
         });
@@ -232,6 +234,7 @@ impl NotasApp {
             vim: Vim::new(),
             vim_enabled: crate::settings::Settings::load().vim,
             full_width: false,
+            glass,
             _finder_keys: finder_keys,
             editor,
             autosave: None,
@@ -860,7 +863,7 @@ impl NotasApp {
         let theme = cx.theme();
         v_flex()
             .size_full()
-            .bg(theme.sidebar)
+            .bg(if self.glass { gpui::transparent_black() } else { theme.sidebar })
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
@@ -1032,7 +1035,7 @@ impl NotasApp {
 
         v_flex()
             .size_full()
-            .bg(theme.background)
+            .bg(self.surface(Surface::List, cx))
             .border_r_1()
             .border_color(theme.border)
             .key_context("NotasList")
@@ -1085,7 +1088,7 @@ impl NotasApp {
                 .size_full()
                 .items_center()
                 .justify_center()
-                .bg(theme.background)
+                .bg(self.surface(Surface::Editor, cx))
                 .text_color(theme.muted_foreground)
                 .child("Select a note or press ⌘N to create one.")
                 .into_any_element();
@@ -1280,7 +1283,7 @@ impl NotasApp {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_attachments(paths, window, cx)
             }))
-            .child(Editor::new(&self.editor).bordered(false).h_full().on_paste(
+            .child(Editor::new(&self.editor).appearance(false).h_full().on_paste(
                 move |item, window, cx| {
                     this.update(cx, |this, cx| this.paste_attachments(item, window, cx))
                 },
@@ -1299,7 +1302,7 @@ impl NotasApp {
 
         v_flex()
             .size_full()
-            .bg(theme.background)
+            .bg(self.surface(Surface::Editor, cx))
             .child(toolbar)
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
@@ -1445,7 +1448,7 @@ impl NotasApp {
             .px_3()
             .gap_4()
             .text_xs()
-            .bg(theme.status_bar)
+            .bg(self.surface(Surface::StatusBar, cx))
             .border_t_1()
             .border_color(theme.status_bar_border)
             .text_color(theme.muted_foreground)
@@ -1463,6 +1466,37 @@ impl NotasApp {
                     .child(format!("{words} words"))
                     .child(if self.dirty { "Editing…" } else { "Saved" })
             })
+    }
+}
+
+/// Window regions that get their own background, like Apple Notes.
+#[derive(Clone, Copy)]
+enum Surface {
+    List,
+    Editor,
+    StatusBar,
+}
+
+impl NotasApp {
+    /// Background for a region. The sidebar is not listed: it is left
+    /// transparent over the glass. Without glass the theme colors apply.
+    fn surface(&self, region: Surface, cx: &App) -> gpui::Hsla {
+        let theme = cx.theme();
+        if !self.glass {
+            return match region {
+                Surface::List | Surface::Editor => theme.background,
+                Surface::StatusBar => theme.status_bar,
+            };
+        }
+        let hex = match (theme.is_dark(), region) {
+            (true, Surface::List) => 0x262628,
+            (true, Surface::Editor) => 0x1c1c1e,
+            (true, Surface::StatusBar) => 0x161618,
+            (false, Surface::List) => 0xf6f6f7,
+            (false, Surface::Editor) => 0xffffff,
+            (false, Surface::StatusBar) => 0xf0f0f1,
+        };
+        gpui::rgb(hex).into()
     }
 }
 
@@ -1484,7 +1518,7 @@ impl Render for NotasApp {
             .on_action(cx.listener(Self::on_toggle_vim))
             .on_action(cx.listener(Self::on_toggle_full_width))
             .relative()
-            .bg(cx.theme().background)
+            .bg(if self.glass { gpui::transparent_black() } else { cx.theme().background })
             .text_color(cx.theme().foreground)
             .child(if self.full_width {
                 div()
