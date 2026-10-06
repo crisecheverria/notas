@@ -138,3 +138,24 @@ fn rejects_paths_outside_vault() {
     assert!(v.create_notebook("../escape").is_err());
     assert!(v.create_note(new("x", "", "/abs", &[])).is_err());
 }
+
+#[test]
+fn attachments_are_deduplicated_and_linked_relatively() {
+    let (_d, v) = vault();
+    let a = v.add_attachment(b"\x89PNGdata", "PNG").unwrap();
+    let b = v.add_attachment(b"\x89PNGdata", ".png").unwrap();
+    assert_eq!(a, b);
+    assert!(a.ends_with(".png"));
+    assert!(v.root().join(".attachments").join(&a).is_file());
+    assert!(v.add_attachment(b"", "png").is_err());
+    assert_eq!(
+        v.attachment_markdown("Work/Ideas", &a, "shot"),
+        format!("![shot](../../.attachments/{a})")
+    );
+    assert_eq!(
+        v.attachment_markdown("", &a, "x"),
+        format!("![x](.attachments/{a})")
+    );
+    // Attachments never show up as notes or notebooks.
+    assert!(v.notebooks().unwrap().is_empty());
+}

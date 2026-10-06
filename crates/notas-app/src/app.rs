@@ -586,6 +586,114 @@ impl NotasApp {
         });
     }
 
+    /// Handles a paste: images on the clipboard (screenshots, copied images)
+    /// and copied image files become attachments linked at the cursor.
+    /// Returns false when there is nothing to attach, so text pastes normally.
+    fn paste_attachments(
+        &mut self,
+        item: &ClipboardItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.open.is_none() {
+            return false;
+        }
+        // Rich apps sometimes put a rendered image next to the text they copy;
+        // when there is real text and no copied files, paste the text.
+        let has_files = item
+            .entries()
+            .iter()
+            .any(|e| matches!(e, ClipboardEntry::ExternalPaths(_)));
+        if !has_files && item.text().is_some_and(|t| !t.trim().is_empty()) {
+            return false;
+        }
+        let mut saved = Vec::new();
+        let mut failure = None;
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(image) => {
+                    let ext = image_extension(image.format);
+                    match self.vault.add_attachment(&image.bytes, ext) {
+                        Ok(file) => saved.push((file, "image".to_string())),
+                        Err(err) => failure = Some(err),
+                    }
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    self.import_image_files(paths.paths(), &mut saved, &mut failure);
+                }
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        self.insert_attachments(saved, failure, window, cx)
+    }
+
+    fn drop_attachments(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.open.is_none() {
+            return;
+        }
+        let mut saved = Vec::new();
+        let mut failure = None;
+        self.import_image_files(paths.paths(), &mut saved, &mut failure);
+        self.insert_attachments(saved, failure, window, cx);
+    }
+
+    fn import_image_files(
+        &self,
+        paths: &[std::path::PathBuf],
+        saved: &mut Vec<(String, String)>,
+        failure: &mut Option<anyhow::Error>,
+    ) {
+        for path in paths.iter().filter(|p| is_image_path(p)) {
+            match self.vault.import_attachment(path) {
+                Ok(file) => {
+                    let alt = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "image".into());
+                    saved.push((file, alt));
+                }
+                Err(err) => *failure = Some(err),
+            }
+        }
+    }
+
+    fn insert_attachments(
+        &mut self,
+        saved: Vec<(String, String)>,
+        failure: Option<anyhow::Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(err) = failure {
+            self.status = format!("Could not attach image: {err:#}").into();
+        }
+        let Some(open) = &self.open else { return false };
+        if saved.is_empty() {
+            cx.notify();
+            return false;
+        }
+        let markdown: String = saved
+            .iter()
+            .map(|(file, alt)| {
+                format!(
+                    "{}\n",
+                    self.vault.attachment_markdown(&open.notebook, file, alt)
+                )
+            })
+            .collect();
+        self.editor
+            .update(cx, |editor, cx| editor.insert(markdown, window, cx));
+        self.on_body_changed(cx);
+        self.status = format!("Attached {} image(s)", saved.len()).into();
+        cx.notify();
+        true
+    }
+
     fn on_show_mcp(&mut self, _: &ShowMcp, _: &mut Window, cx: &mut Context<Self>) {
         self.show_mcp = !self.show_mcp;
         cx.notify();
@@ -1098,11 +1206,19 @@ impl NotasApp {
             .px_8()
             .py_4()
             .child(pieces);
+        let this = cx.entity();
         let editor = div()
             .size_full()
             .px_4()
             .py_2()
-            .child(Editor::new(&self.editor).bordered(false).h_full());
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.drop_attachments(paths, window, cx)
+            }))
+            .child(Editor::new(&self.editor).bordered(false).h_full().on_paste(
+                move |item, window, cx| {
+                    this.update(cx, |this, cx| this.paste_attachments(item, window, cx))
+                },
+            ));
 
         let body = match self.mode {
             ViewMode::Edit => editor.into_any_element(),
@@ -1316,6 +1432,32 @@ impl Render for NotasApp {
     }
 }
 
+fn image_extension(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Bmp => "bmp",
+        ImageFormat::Tiff => "tiff",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
+    }
+}
+
+fn is_image_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .is_some_and(|e| {
+            matches!(
+                e.as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "tif" | "tiff"
+            )
+        })
+}
+
 enum PreviewPiece {
     Markdown(String),
     Image { path: std::path::PathBuf },
@@ -1416,8 +1558,16 @@ fn relative_time(time: chrono::DateTime<chrono::Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PreviewPiece, preview_markdown, split_images};
+    use super::{PreviewPiece, is_image_path, preview_markdown, split_images};
     use std::path::Path;
+
+    #[test]
+    fn recognises_image_files() {
+        assert!(is_image_path(Path::new("/tmp/Shot 1.PNG")));
+        assert!(is_image_path(Path::new("a.jpeg")));
+        assert!(!is_image_path(Path::new("notes.md")));
+        assert!(!is_image_path(Path::new("noext")));
+    }
 
     #[test]
     fn local_images_are_split_out() {

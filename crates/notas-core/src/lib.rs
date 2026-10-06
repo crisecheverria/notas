@@ -25,6 +25,7 @@ pub use frontmatter::Frontmatter;
 pub use search::SearchHit;
 
 pub const TRASH_DIR: &str = ".trash";
+pub const ATTACHMENTS_DIR: &str = ".attachments";
 pub const DEFAULT_NOTEBOOK: &str = "Inbox";
 pub const STATUSES: &[&str] = &["none", "active", "onHold", "completed", "dropped"];
 
@@ -482,6 +483,55 @@ impl Vault {
         Ok(notes)
     }
 
+    // ---- attachments -------------------------------------------------------
+
+    /// Stores `bytes` in the vault's `.attachments/` folder and returns the file
+    /// name. Names come from a hash of the content, so pasting the same image
+    /// twice stores it once.
+    pub fn add_attachment(&self, bytes: &[u8], ext: &str) -> Result<String> {
+        let ext: String = ext
+            .trim_start_matches('.')
+            .to_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if bytes.is_empty() {
+            bail!("attachment is empty");
+        }
+        let ext = if ext.is_empty() {
+            "bin".to_string()
+        } else {
+            ext
+        };
+        let name = format!("{}.{ext}", content_id(bytes));
+        let dir = self.root.join(ATTACHMENTS_DIR);
+        fs::create_dir_all(&dir)?;
+        let path = dir.join(&name);
+        if !path.exists() {
+            let tmp = dir.join(format!("{name}.tmp"));
+            fs::write(&tmp, bytes)?;
+            fs::rename(&tmp, &path)?;
+        }
+        Ok(name)
+    }
+
+    /// Copies a file from outside the vault into `.attachments/`.
+    pub fn import_attachment(&self, source: &Path) -> Result<String> {
+        let ext = source
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        let bytes = fs::read(source).with_context(|| format!("reading {}", source.display()))?;
+        self.add_attachment(&bytes, ext)
+    }
+
+    /// Markdown for an attachment as seen from a note in `notebook`, e.g.
+    /// `![alt](../../.attachments/ab12.png)` for `Work/Ideas`.
+    pub fn attachment_markdown(&self, notebook: &str, file: &str, alt: &str) -> String {
+        let depth = notebook.split('/').filter(|p| !p.is_empty()).count();
+        format!("![{alt}]({}{ATTACHMENTS_DIR}/{file})", "../".repeat(depth))
+    }
+
     // ---- internals -------------------------------------------------------
 
     fn load(&self, path: &Path, created: Option<SystemTime>) -> Result<Note> {
@@ -650,6 +700,15 @@ fn normalize_status(status: Option<&str>) -> Result<String> {
 
 fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
+}
+
+fn content_id(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
 }
 
 /// A deterministic id for files that do not carry one (FNV-1a of the path).
