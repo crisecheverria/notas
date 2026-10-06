@@ -1,0 +1,1445 @@
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, Theme, ThemeMode,
+    button::{Button, ButtonVariants as _},
+    h_flex, h_resizable,
+    input::{Editor, EditorState, Input, InputEvent, InputState},
+    resizable_panel,
+    text::TextView,
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use notas_core::{NewNote, NoteFilter, NoteMeta, NoteUpdate, Notebook, SortBy, Vault};
+
+use crate::watcher::VaultWatcher;
+use crate::{
+    DeleteNote, FocusSearch, NewNote as NewNoteAction, SaveNote, ShowMcp, TogglePin, TogglePreview,
+    ToggleSplit, ToggleTheme,
+};
+
+const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Clone, PartialEq, Eq)]
+enum Section {
+    All,
+    Pinned,
+    Notebook(String),
+    Tag(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Edit,
+    Split,
+    Preview,
+}
+
+struct OpenNote {
+    id: String,
+    title: String,
+    notebook: String,
+    path: String,
+    pinned: bool,
+    /// Body and tags as last read from or written to disk.
+    saved_body: String,
+    saved_tags: String,
+}
+
+pub struct NotasApp {
+    vault: Arc<Vault>,
+    focus_handle: FocusHandle,
+    section: Section,
+    notebooks: Vec<Notebook>,
+    tags: Vec<(String, usize)>,
+    total_notes: usize,
+    notes: Vec<NoteMeta>,
+    open: Option<OpenNote>,
+    mode: ViewMode,
+    dirty: bool,
+    preview: SharedString,
+    status: SharedString,
+
+    search: Entity<InputState>,
+    title: Entity<InputState>,
+    tag_input: Entity<InputState>,
+    new_notebook: Entity<InputState>,
+    adding_notebook: bool,
+    show_mcp: bool,
+    editor: Entity<EditorState>,
+
+    autosave: Option<Task<()>>,
+    /// `[[Wiki link]]` targets clicked in the preview. The preview's click
+    /// handler must be `Send`, so it reports through a channel.
+    link_tx: Arc<Mutex<mpsc::Sender<String>>>,
+    _poll: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl NotasApp {
+    pub fn new(vault: Arc<Vault>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search  (tag:x  book:y  status:active)")
+        });
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Untitled"));
+        let tag_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Add tags, comma separated"));
+        let new_notebook =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Notebook name, e.g. Work/Ideas"));
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("markdown")
+                .line_number(false)
+                .soft_wrap(true)
+                .placeholder("Start writing Markdown…")
+        });
+
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.on_body_changed(cx);
+                    }
+                }),
+                cx.subscribe_in(&title, window, |this, _, event: &InputEvent, window, cx| {
+                    match event {
+                        InputEvent::Change => this.mark_dirty(cx),
+                        InputEvent::PressEnter { .. } => {
+                            this.editor.update(cx, |e, cx| e.focus(window, cx));
+                        }
+                        _ => {}
+                    }
+                }),
+                cx.subscribe_in(&tag_input, window, |this, _, event: &InputEvent, _, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        this.save(cx);
+                    } else if matches!(event, InputEvent::Change) {
+                        this.mark_dirty(cx);
+                    }
+                }),
+                cx.subscribe_in(
+                    &search,
+                    window,
+                    |this, _, event: &InputEvent, window, cx| match event {
+                        InputEvent::Change => this.refresh(cx),
+                        InputEvent::PressEnter { .. } => {
+                            if let Some(first) = this.notes.first().map(|n| n.id.clone()) {
+                                this.open_note(&first, window, cx);
+                            }
+                        }
+                        _ => {}
+                    },
+                ),
+                cx.subscribe_in(
+                    &new_notebook,
+                    window,
+                    |this, state, event: &InputEvent, window, cx| match event {
+                        InputEvent::PressEnter { .. } => {
+                            let name = state.read(cx).value().trim().to_string();
+                            this.adding_notebook = false;
+                            if !name.is_empty() {
+                                match this.vault.create_notebook(&name) {
+                                    Ok(book) => this.section = Section::Notebook(book.path),
+                                    Err(err) => this.status = format!("{err:#}").into(),
+                                }
+                            }
+                            state.update(cx, |s, cx| s.set_value("", window, cx));
+                            this.refresh(cx);
+                        }
+                        InputEvent::Blur => {
+                            this.adding_notebook = false;
+                            cx.notify();
+                        }
+                        _ => {}
+                    },
+                ),
+            ];
+
+        let (link_tx, link_rx) = mpsc::channel::<String>();
+        let watcher = VaultWatcher::new(vault.root())
+            .map_err(|err| eprintln!("notas: file watching disabled: {err}"))
+            .ok();
+        let poll = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                let changed = watcher.as_ref().is_some_and(VaultWatcher::changed);
+                let link = link_rx.try_iter().last();
+                if !changed && link.is_none() {
+                    continue;
+                }
+                let alive = this.update_in(cx, |this, window, cx| {
+                    if changed {
+                        this.reload_from_disk(window, cx);
+                    }
+                    if let Some(title) = link {
+                        this.follow_link(&title, window, cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let mut this = Self {
+            vault: vault.clone(),
+            focus_handle: cx.focus_handle(),
+            section: Section::All,
+            notebooks: Vec::new(),
+            tags: Vec::new(),
+            total_notes: 0,
+            notes: Vec::new(),
+            open: None,
+            mode: ViewMode::Split,
+            dirty: false,
+            preview: SharedString::default(),
+            status: format!("Vault: {}", vault.root().display()).into(),
+            search,
+            title,
+            tag_input,
+            new_notebook,
+            adding_notebook: false,
+            show_mcp: false,
+            editor,
+            autosave: None,
+            link_tx: Arc::new(Mutex::new(link_tx)),
+            _poll: poll,
+            _subscriptions: subscriptions,
+        };
+        this.refresh(cx);
+        if let Some(first) = this.notes.first().map(|n| n.id.clone()) {
+            this.open_note(&first, window, cx);
+        } else if this.total_notes == 0 {
+            this.create_welcome_note(window, cx);
+        }
+        this.focus_handle.focus(window, cx);
+        this
+    }
+
+    // ---- data ------------------------------------------------------------
+
+    /// Re-reads sidebar data and the note list for the current section and search.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let result = (|| -> anyhow::Result<()> {
+            self.notebooks = self.vault.notebooks()?;
+            self.tags = self.vault.tags()?;
+            self.total_notes = self.vault.all_notes()?.len();
+            let filter = match &self.section {
+                Section::All => NoteFilter::default(),
+                Section::Pinned => NoteFilter {
+                    pinned_only: true,
+                    ..Default::default()
+                },
+                Section::Notebook(path) => NoteFilter {
+                    notebook: Some(path.clone()),
+                    recursive: true,
+                    ..Default::default()
+                },
+                Section::Tag(tag) => NoteFilter {
+                    tag: Some(tag.clone()),
+                    ..Default::default()
+                },
+            };
+            let query = self.search.read(cx).value().trim().to_string();
+            self.notes = if query.is_empty() {
+                self.vault.list_notes(&filter, SortBy::Updated)?
+            } else {
+                let in_section = self.vault.list_notes(&filter, SortBy::Updated)?;
+                self.vault
+                    .search(&query, 1000)?
+                    .into_iter()
+                    .map(|hit| hit.note)
+                    .filter(|n| in_section.iter().any(|m| m.id == n.id))
+                    .collect()
+            };
+            Ok(())
+        })();
+        if let Err(err) = result {
+            self.status = format!("{err:#}").into();
+        }
+        cx.notify();
+    }
+
+    /// Called when files change on disk, e.g. an agent edited a note via MCP.
+    fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        let Some(open) = &self.open else { return };
+        match self.vault.read_note(&open.id) {
+            Ok(note) => {
+                let tags = note.tags.join(", ");
+                let body_changed = note.body != open.saved_body;
+                let tags_changed = tags != open.saved_tags;
+                let title_changed = note.title != open.title;
+                if self.dirty {
+                    if body_changed {
+                        self.status =
+                            "This note changed on disk; your unsaved edits will overwrite it."
+                                .into();
+                    }
+                    return;
+                }
+                if body_changed {
+                    self.editor
+                        .update(cx, |e, cx| e.set_value(note.body.clone(), window, cx));
+                    self.preview = preview_markdown(&note.body).into();
+                    self.status = "Reloaded: the note was changed outside the app.".into();
+                }
+                if tags_changed {
+                    self.tag_input
+                        .update(cx, |s, cx| s.set_value(tags.clone(), window, cx));
+                }
+                if title_changed {
+                    self.title
+                        .update(cx, |s, cx| s.set_value(note.title.clone(), window, cx));
+                }
+                self.open = Some(OpenNote {
+                    id: note.id,
+                    title: note.title,
+                    notebook: note.notebook,
+                    path: note.path,
+                    pinned: note.pinned,
+                    saved_body: note.body,
+                    saved_tags: tags,
+                });
+            }
+            Err(_) => {
+                // Deleted or moved to trash elsewhere.
+                self.open = None;
+                self.dirty = false;
+                if let Some(first) = self.notes.first().map(|n| n.id.clone()) {
+                    self.open_note(&first, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|o| o.id == id) {
+            return;
+        }
+        self.save(cx);
+        let note = match self.vault.read_note(id) {
+            Ok(note) => note,
+            Err(err) => {
+                self.status = format!("{err:#}").into();
+                cx.notify();
+                return;
+            }
+        };
+        let tags = note.tags.join(", ");
+        self.title
+            .update(cx, |s, cx| s.set_value(note.title.clone(), window, cx));
+        self.tag_input
+            .update(cx, |s, cx| s.set_value(tags.clone(), window, cx));
+        self.editor
+            .update(cx, |e, cx| e.set_value(note.body.clone(), window, cx));
+        self.preview = preview_markdown(&note.body).into();
+        self.open = Some(OpenNote {
+            id: note.id,
+            title: note.title,
+            notebook: note.notebook,
+            path: note.path,
+            pinned: note.pinned,
+            saved_body: note.body,
+            saved_tags: tags,
+        });
+        self.dirty = false;
+        self.autosave = None;
+        cx.notify();
+    }
+
+    fn on_body_changed(&mut self, cx: &mut Context<Self>) {
+        let body = self.editor.read(cx).value();
+        self.preview = preview_markdown(&body).into();
+        self.mark_dirty(cx);
+    }
+
+    fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            return;
+        }
+        self.dirty = true;
+        self.autosave = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTOSAVE_DELAY).await;
+            this.update(cx, |this, cx| this.save(cx)).ok();
+        }));
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        self.autosave = None;
+        if !self.dirty {
+            return;
+        }
+        let Some(open) = &self.open else { return };
+        let body = self.editor.read(cx).value().to_string();
+        let title = self.title.read(cx).value().trim().to_string();
+        let tags_raw = self.tag_input.read(cx).value().to_string();
+        let tags: Vec<String> = tags_raw
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        let update = NoteUpdate {
+            title: (title != open.title && !title.is_empty()).then_some(title),
+            body: (body != open.saved_body).then(|| body.clone()),
+            tags: (tags.join(", ") != open.saved_tags).then_some(tags),
+            ..Default::default()
+        };
+        match self.vault.update_note(&open.id, update) {
+            Ok(note) => {
+                self.open = Some(OpenNote {
+                    saved_tags: note.tags.join(", "),
+                    id: note.id,
+                    title: note.title,
+                    notebook: note.notebook,
+                    path: note.path,
+                    pinned: note.pinned,
+                    saved_body: note.body,
+                });
+                self.dirty = false;
+                self.status = "Saved".into();
+                self.refresh(cx);
+            }
+            Err(err) => {
+                self.status = format!("Save failed: {err:#}").into();
+                cx.notify();
+            }
+        }
+    }
+
+    fn create_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(cx);
+        let (notebook, tags) = match &self.section {
+            Section::Notebook(path) => (Some(path.clone()), vec![]),
+            Section::Tag(tag) => (None, vec![tag.clone()]),
+            _ => (None, vec![]),
+        };
+        let pinned = self.section == Section::Pinned;
+        match self.vault.create_note(NewNote {
+            title: "Untitled".into(),
+            notebook,
+            tags,
+            pinned,
+            ..Default::default()
+        }) {
+            Ok(note) => {
+                self.search.update(cx, |s, cx| s.set_value("", window, cx));
+                self.refresh(cx);
+                self.open_note(&note.id, window, cx);
+                self.title.update(cx, |s, cx| {
+                    s.focus(window, cx);
+                    s.select_all(window, cx);
+                });
+                if self.mode == ViewMode::Preview {
+                    self.mode = ViewMode::Split;
+                }
+            }
+            Err(err) => self.status = format!("{err:#}").into(),
+        }
+        cx.notify();
+    }
+
+    fn create_welcome_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = include_str!("welcome.md").to_string();
+        if let Ok(note) = self.vault.create_note(NewNote {
+            title: "Welcome to Notas".into(),
+            body,
+            tags: vec!["notas".into()],
+            pinned: true,
+            ..Default::default()
+        }) {
+            self.refresh(cx);
+            self.open_note(&note.id, window, cx);
+            self.mode = ViewMode::Preview;
+        }
+    }
+
+    fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.open.take() else { return };
+        self.dirty = false;
+        self.autosave = None;
+        let index = self.notes.iter().position(|n| n.id == open.id).unwrap_or(0);
+        match self.vault.delete_note(&open.id) {
+            Ok(()) => self.status = format!("Moved \"{}\" to .trash", open.title).into(),
+            Err(err) => self.status = format!("{err:#}").into(),
+        }
+        self.refresh(cx);
+        let next = self
+            .notes
+            .get(index)
+            .or_else(|| self.notes.last())
+            .map(|n| n.id.clone());
+        match next {
+            Some(id) => self.open_note(&id, window, cx),
+            None => {
+                self.editor.update(cx, |e, cx| e.set_value("", window, cx));
+                self.title.update(cx, |s, cx| s.set_value("", window, cx));
+                self.tag_input
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.preview = SharedString::default();
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, cx: &mut Context<Self>) {
+        self.save(cx);
+        let Some(open) = &mut self.open else { return };
+        let pinned = !open.pinned;
+        match self.vault.update_note(
+            &open.id,
+            NoteUpdate {
+                pinned: Some(pinned),
+                ..Default::default()
+            },
+        ) {
+            Ok(_) => open.pinned = pinned,
+            Err(err) => self.status = format!("{err:#}").into(),
+        }
+        self.refresh(cx);
+    }
+
+    fn select_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = section;
+        self.refresh(cx);
+        let open_visible = self
+            .open
+            .as_ref()
+            .is_some_and(|o| self.notes.iter().any(|n| n.id == o.id));
+        if !open_visible && let Some(first) = self.notes.first().map(|n| n.id.clone()) {
+            self.open_note(&first, window, cx);
+        }
+    }
+
+    /// Opens the note a `[[Title]]` link points to, creating it if missing.
+    fn follow_link(&mut self, title: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let existing = self.vault.all_notes().ok().and_then(|notes| {
+            notes
+                .into_iter()
+                .find(|n| n.title.eq_ignore_ascii_case(title) || n.id == title)
+        });
+        let id = match existing {
+            Some(note) => note.id,
+            None => match self.vault.create_note(NewNote {
+                title: title.to_string(),
+                notebook: self.open.as_ref().map(|o| o.notebook.clone()),
+                ..Default::default()
+            }) {
+                Ok(note) => note.id,
+                Err(err) => {
+                    self.status = format!("{err:#}").into();
+                    return;
+                }
+            },
+        };
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.section = Section::All;
+        self.refresh(cx);
+        self.open_note(&id, window, cx);
+    }
+
+    // ---- actions ---------------------------------------------------------
+
+    fn on_new_note(&mut self, _: &NewNoteAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_note(window, cx);
+    }
+
+    fn on_save(&mut self, _: &SaveNote, _: &mut Window, cx: &mut Context<Self>) {
+        self.dirty = self.dirty || self.open.is_some();
+        self.save(cx);
+    }
+
+    fn on_toggle_preview(
+        &mut self,
+        _: &TogglePreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mode = match self.mode {
+            ViewMode::Preview => ViewMode::Edit,
+            _ => ViewMode::Preview,
+        };
+        if self.mode == ViewMode::Edit {
+            self.editor.update(cx, |e, cx| e.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn on_toggle_split(&mut self, _: &ToggleSplit, _: &mut Window, cx: &mut Context<Self>) {
+        self.mode = match self.mode {
+            ViewMode::Split => ViewMode::Edit,
+            _ => ViewMode::Split,
+        };
+        cx.notify();
+    }
+
+    fn on_focus_search(&mut self, _: &FocusSearch, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+    }
+
+    fn on_show_mcp(&mut self, _: &ShowMcp, _: &mut Window, cx: &mut Context<Self>) {
+        self.show_mcp = !self.show_mcp;
+        cx.notify();
+    }
+
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = if cx.theme().is_dark() {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        Theme::change(mode, Some(window), cx);
+        cx.notify();
+    }
+
+    fn on_delete(&mut self, _: &DeleteNote, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_current(window, cx);
+    }
+
+    fn on_toggle_pin(&mut self, _: &TogglePin, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_pin(cx);
+    }
+
+    // ---- rendering -------------------------------------------------------
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let item = |id: SharedString,
+                    icon: IconName,
+                    label: SharedString,
+                    count: usize,
+                    depth: usize,
+                    section: Section,
+                    cx: &mut Context<Self>| {
+            let active = self.section == section;
+            let theme = cx.theme();
+            h_flex()
+                .id(id)
+                .gap_2()
+                .pl(px(10. + depth as f32 * 14.))
+                .pr_2()
+                .py_1()
+                .mx_2()
+                .rounded_md()
+                .text_sm()
+                .cursor_pointer()
+                .when(active, |d| {
+                    d.bg(theme.sidebar_accent)
+                        .text_color(theme.sidebar_accent_foreground)
+                })
+                .hover(|d| d.bg(theme.sidebar_accent))
+                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                .child(div().flex_1().truncate().child(label))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(count.to_string()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_section(section.clone(), window, cx)
+                }))
+        };
+
+        let pinned = self
+            .vault
+            .list_notes(
+                &NoteFilter {
+                    pinned_only: true,
+                    ..Default::default()
+                },
+                SortBy::Updated,
+            )
+            .map(|n| n.len())
+            .unwrap_or(0);
+
+        let mut books = v_flex().gap_px();
+        for book in &self.notebooks {
+            let depth = book.path.matches('/').count();
+            books = books.child(item(
+                format!("book-{}", book.path).into(),
+                if depth == 0 {
+                    IconName::Notebook
+                } else {
+                    IconName::Folder
+                },
+                book.name.clone().into(),
+                book.note_count,
+                depth,
+                Section::Notebook(book.path.clone()),
+                cx,
+            ));
+        }
+        let mut tags = v_flex().gap_px();
+        for (tag, count) in &self.tags {
+            tags = tags.child(item(
+                format!("tag-{tag}").into(),
+                IconName::Hash,
+                tag.clone().into(),
+                *count,
+                0,
+                Section::Tag(tag.clone()),
+                cx,
+            ));
+        }
+
+        let heading = |label: &'static str, cx: &Context<Self>| {
+            div()
+                .px_4()
+                .pt_4()
+                .pb_1()
+                .text_xs()
+                .font_semibold()
+                .text_color(cx.theme().muted_foreground)
+                .child(label)
+        };
+
+        let theme = cx.theme();
+        v_flex()
+            .size_full()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(
+                h_flex()
+                    .px_3()
+                    .pt_3()
+                    .pb_2()
+                    .gap_2()
+                    .child(div().flex_1().text_base().font_semibold().child("Notas"))
+                    .child(
+                        Button::new("new-note")
+                            .ghost()
+                            .small()
+                            .icon(IconName::SquarePen)
+                            .tooltip("New note (⌘N)")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.create_note(window, cx)),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .pb_4()
+                    .child(item(
+                        "all".into(),
+                        IconName::Files,
+                        "All Notes".into(),
+                        self.total_notes,
+                        0,
+                        Section::All,
+                        cx,
+                    ))
+                    .child(item(
+                        "pinned".into(),
+                        IconName::Pin,
+                        "Pinned".into(),
+                        pinned,
+                        0,
+                        Section::Pinned,
+                        cx,
+                    ))
+                    .child(
+                        h_flex()
+                            .pr_3()
+                            .child(heading("NOTEBOOKS", cx).flex_1())
+                            .child(
+                                Button::new("add-notebook")
+                                    .ghost()
+                                    .xsmall()
+                                    .mt_3()
+                                    .icon(IconName::Plus)
+                                    .tooltip("New notebook")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.adding_notebook = true;
+                                        this.new_notebook.update(cx, |s, cx| s.focus(window, cx));
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .when(self.adding_notebook, |d| {
+                        d.child(
+                            div()
+                                .px_3()
+                                .pb_1()
+                                .child(Input::new(&self.new_notebook).small()),
+                        )
+                    })
+                    .child(books)
+                    .when(!self.tags.is_empty(), |d| {
+                        d.child(heading("TAGS", cx)).child(tags)
+                    }),
+            )
+    }
+
+    fn render_note_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let notes = self.notes.clone();
+        let selected = self.open.as_ref().map(|o| o.id.clone());
+        let section_title: SharedString = match &self.section {
+            Section::All => "All Notes".into(),
+            Section::Pinned => "Pinned".into(),
+            Section::Notebook(path) => path.clone().into(),
+            Section::Tag(tag) => format!("#{tag}").into(),
+        };
+
+        let list = uniform_list(
+            "note-list",
+            notes.len(),
+            cx.processor(move |_this, range: std::ops::Range<usize>, _window, cx| {
+                let theme = cx.theme();
+                range
+                    .map(|ix| {
+                        let note = &notes[ix];
+                        let active = selected.as_deref() == Some(note.id.as_str());
+                        let id = note.id.clone();
+                        v_flex()
+                            .id(ix)
+                            .h(px(92.))
+                            .px_4()
+                            .py_2p5()
+                            .gap_1()
+                            .overflow_hidden()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .cursor_pointer()
+                            .when(active, |d| d.bg(theme.list_active))
+                            .when(!active, |d| d.hover(|d| d.bg(theme.list_hover)))
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .h(px(20.))
+                                    .gap_1()
+                                    .when(note.pinned, |d| {
+                                        d.child(
+                                            Icon::new(IconName::Pin)
+                                                .xsmall()
+                                                .text_color(theme.muted_foreground),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(note.title.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .h(px(18.))
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(if note.excerpt.is_empty() {
+                                        "No content".to_string()
+                                    } else {
+                                        note.excerpt.clone()
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .h(px(16.))
+                                    .gap_2()
+                                    .overflow_hidden()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(relative_time(note.updated))
+                                    .child(div().truncate().child(note.notebook.clone()))
+                                    .children(note.tags.iter().take(3).map(|t| {
+                                        div().text_color(theme.link).child(format!("#{t}"))
+                                    })),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_note(&id, window, cx)
+                            }))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_1();
+
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .border_r_1()
+            .border_color(theme.border)
+            .key_context("NotasList")
+            .child(
+                v_flex()
+                    .gap_2()
+                    .p_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .font_semibold()
+                                    .child(section_title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{} notes", self.notes.len())),
+                            ),
+                    )
+                    .child(
+                        Input::new(&self.search)
+                            .small()
+                            .prefix(Icon::new(IconName::Search).small())
+                            .cleanable(true),
+                    ),
+            )
+            .child(if self.notes.is_empty() {
+                div()
+                    .flex_1()
+                    .p_6()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("No notes here yet. Press ⌘N to create one.")
+                    .into_any_element()
+            } else {
+                list.into_any_element()
+            })
+    }
+
+    fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let Some(open) = &self.open else {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .bg(theme.background)
+                .text_color(theme.muted_foreground)
+                .child("Select a note or press ⌘N to create one.")
+                .into_any_element();
+        };
+
+        let mode_button = |id: &'static str, icon: IconName, tip: &'static str, mode: ViewMode| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .icon(icon)
+                .tooltip(tip)
+                .selected(self.mode == mode)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.mode = mode;
+                    if mode != ViewMode::Preview {
+                        this.editor.update(cx, |e, cx| e.focus(window, cx));
+                    }
+                    cx.notify();
+                }))
+        };
+
+        let toolbar = h_flex()
+            .gap_1()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(Icon::new(IconName::Notebook).xsmall())
+                    .child(if open.notebook.is_empty() {
+                        "(vault root)".to_string()
+                    } else {
+                        open.notebook.clone()
+                    }),
+            )
+            .child(mode_button(
+                "mode-edit",
+                IconName::Pencil,
+                "Edit",
+                ViewMode::Edit,
+            ))
+            .child(mode_button(
+                "mode-split",
+                IconName::Columns2,
+                "Split (⌘\\)",
+                ViewMode::Split,
+            ))
+            .child(mode_button(
+                "mode-preview",
+                IconName::Eye,
+                "Preview (⌘E)",
+                ViewMode::Preview,
+            ))
+            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(theme.border))
+            .child(
+                Button::new("pin")
+                    .ghost()
+                    .small()
+                    .icon(if open.pinned {
+                        IconName::PinOff
+                    } else {
+                        IconName::Pin
+                    })
+                    .tooltip(if open.pinned { "Unpin" } else { "Pin" })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_pin(cx))),
+            )
+            .child(
+                Button::new("delete")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Trash)
+                    .tooltip("Move to trash")
+                    .on_click(cx.listener(|this, _, window, cx| this.delete_current(window, cx))),
+            )
+            .child(
+                Button::new("mcp")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Plug)
+                    .tooltip("MCP server for agents (⌘,)")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.on_show_mcp(&ShowMcp, window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("theme")
+                    .ghost()
+                    .small()
+                    .icon(if theme.is_dark() {
+                        IconName::Sun
+                    } else {
+                        IconName::Moon
+                    })
+                    .tooltip("Toggle dark mode (⌘⇧L)")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.on_toggle_theme(&ToggleTheme, window, cx)
+                    })),
+            );
+
+        let header = v_flex()
+            .px_6()
+            .pt_4()
+            .pb_2()
+            .gap_1()
+            .child(
+                div()
+                    .text_2xl()
+                    .font_semibold()
+                    .child(Input::new(&self.title).appearance(false)),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .text_sm()
+                    .child(
+                        Icon::new(IconName::Tag)
+                            .small()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.tag_input).appearance(false).small()),
+                    ),
+            );
+
+        let note_dir = self.vault.root().join(&open.notebook);
+        let mut pieces = v_flex().gap_2();
+        for (ix, piece) in split_images(&self.preview, &note_dir)
+            .into_iter()
+            .enumerate()
+        {
+            pieces = match piece {
+                PreviewPiece::Markdown(text) => {
+                    let link_tx = self.link_tx.clone();
+                    pieces.child(
+                        TextView::markdown(("preview", ix), text)
+                            .selectable(true)
+                            .on_link_click(move |url, _, _, cx| {
+                                if let Some(target) = url.strip_prefix("notas:") {
+                                    link_tx.lock().unwrap().send(target.to_string()).ok();
+                                } else {
+                                    cx.open_url(url);
+                                }
+                            }),
+                    )
+                }
+                PreviewPiece::Image { path } => pieces.child(
+                    img(path)
+                        .max_w_full()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border),
+                ),
+            };
+        }
+        let preview = div()
+            .id("preview-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .px_8()
+            .py_4()
+            .child(pieces);
+        let editor = div()
+            .size_full()
+            .px_4()
+            .py_2()
+            .child(Editor::new(&self.editor).bordered(false).h_full());
+
+        let body = match self.mode {
+            ViewMode::Edit => editor.into_any_element(),
+            ViewMode::Preview => preview.into_any_element(),
+            ViewMode::Split => h_flex()
+                .size_full()
+                .child(div().flex_1().h_full().min_w_0().child(editor))
+                .child(div().w(px(1.)).h_full().bg(theme.border))
+                .child(div().flex_1().h_full().min_w_0().child(preview))
+                .into_any_element(),
+        };
+
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .child(toolbar)
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// Overlay with everything needed to connect an MCP client to this vault.
+    fn render_mcp_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let vault = self.vault.root().display().to_string();
+        let bin = std::env::current_exe()
+            .ok()
+            .and_then(|exe| Some(exe.parent()?.join("notas-mcp")))
+            .unwrap_or_else(|| "notas-mcp".into());
+        let found = bin.is_file();
+        let bin = bin.display().to_string();
+        let claude_cmd = format!("claude mcp add notas -- \"{bin}\" --vault \"{vault}\"");
+        let json = serde_json::to_string_pretty(&serde_json::json!({
+            "mcpServers": { "notas": { "command": bin, "args": ["--vault", vault] } }
+        }))
+        .unwrap_or_default();
+        let tools = "list-notebooks · create-notebook · rename-notebook · delete-notebook · \
+                     list-notes · read-note · create-note · update-note · patch-note · \
+                     append-to-note · delete-note · search-notes · list-tags · tag-note · \
+                     read-backlinks";
+
+        let block = |id: &'static str,
+                     label: &'static str,
+                     text: String,
+                     cx: &mut Context<Self>| {
+            let theme = cx.theme();
+            let copy = text.clone();
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .child(div().flex_1().text_sm().font_semibold().child(label))
+                        .child(
+                            Button::new(id)
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Copy)
+                                .label("Copy")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                    this.status = "Copied to clipboard".into();
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .bg(theme.muted)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_xs()
+                        .child(text),
+                )
+        };
+
+        div()
+            .id("mcp-backdrop")
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui_kit::hsla(0., 0., 0., 0.5))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_mcp = false;
+                cx.notify();
+            }))
+            .child(
+                v_flex()
+                    .id("mcp-card")
+                    .occlude()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .w(px(680.))
+                    .max_h(px(640.))
+                    .overflow_y_scroll()
+                    .gap_4()
+                    .p_6()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .child(
+                        h_flex()
+                            .child(div().flex_1().text_lg().font_semibold().child("MCP Server"))
+                            .child(
+                                Button::new("mcp-close")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::X)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_mcp = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                        "Notas ships an MCP server (notas-mcp) that lets agents such as Claude \
+                             Code list, read, create, patch and search your notes. It runs over \
+                             stdio: your MCP client starts it on demand, so there is no port or \
+                             password to configure. Changes agents make appear here live.",
+                    ))
+                    .child(block("copy-vault", "Vault", vault.clone(), cx))
+                    .child(block("copy-bin", "Server binary", bin.clone(), cx))
+                    .when(!found, |d| {
+                        d.child(div().text_sm().text_color(theme.danger).child(
+                            "notas-mcp was not found next to this app. Build it with \
+                             `cargo build -p notas-mcp` (or --release).",
+                        ))
+                    })
+                    .child(block("copy-claude", "Add to Claude Code", claude_cmd, cx))
+                    .child(block(
+                        "copy-json",
+                        "Generic MCP client config (JSON)",
+                        json,
+                        cx,
+                    ))
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().font_semibold().child("Tools"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tools),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let words = self.preview.split_whitespace().count();
+        h_flex()
+            .h(px(26.))
+            .px_3()
+            .gap_4()
+            .text_xs()
+            .bg(theme.status_bar)
+            .border_t_1()
+            .border_color(theme.status_bar_border)
+            .text_color(theme.muted_foreground)
+            .child(div().flex_1().truncate().child(self.status.clone()))
+            .when_some(self.open.as_ref(), |d, open| {
+                d.child(open.path.clone())
+                    .child(format!("{words} words"))
+                    .child(if self.dirty { "Editing…" } else { "Saved" })
+            })
+    }
+}
+
+impl Render for NotasApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .size_full()
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_new_note))
+            .on_action(cx.listener(Self::on_save))
+            .on_action(cx.listener(Self::on_toggle_preview))
+            .on_action(cx.listener(Self::on_toggle_split))
+            .on_action(cx.listener(Self::on_focus_search))
+            .on_action(cx.listener(Self::on_toggle_theme))
+            .on_action(cx.listener(Self::on_delete))
+            .on_action(cx.listener(Self::on_toggle_pin))
+            .on_action(cx.listener(Self::on_show_mcp))
+            .relative()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("main")
+                        .child(
+                            resizable_panel()
+                                .size(px(230.))
+                                .size_range(px(160.)..px(400.))
+                                .child(self.render_sidebar(cx)),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size(px(320.))
+                                .size_range(px(220.)..px(560.))
+                                .child(self.render_note_list(cx)),
+                        )
+                        .child(resizable_panel().child(self.render_editor(cx))),
+                ),
+            )
+            .child(self.render_status_bar(cx))
+            .children(self.show_mcp.then(|| self.render_mcp_panel(cx)))
+    }
+}
+
+enum PreviewPiece {
+    Markdown(String),
+    Image { path: std::path::PathBuf },
+}
+
+/// Splits Markdown around images stored in the vault. The preview renderer
+/// only loads `data:` and HTTP images, so local ones are drawn separately.
+/// Paths resolve relative to the note's folder; code fences are left alone.
+fn split_images(md: &str, dir: &std::path::Path) -> Vec<PreviewPiece> {
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let mut in_fence = false;
+    for line in md.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        }
+        if in_fence || !line.contains("![") {
+            text.push_str(line);
+            continue;
+        }
+        let mut rest = line;
+        while let Some(start) = rest.find("![") {
+            let after = &rest[start..];
+            let parsed = after.find("](").and_then(|mid| {
+                let end = after[mid + 2..].find(')')? + mid + 2;
+                Some((mid, end))
+            });
+            let Some((mid, end)) = parsed else { break };
+            let url = after[mid + 2..end].trim().trim_matches(['<', '>']);
+            let local = !url.is_empty() && !url.contains("://") && !url.starts_with("data:");
+            text.push_str(&rest[..start]);
+            if local {
+                if !text.trim().is_empty() {
+                    pieces.push(PreviewPiece::Markdown(std::mem::take(&mut text)));
+                }
+                text.clear();
+                pieces.push(PreviewPiece::Image {
+                    path: dir.join(url),
+                });
+            } else {
+                text.push_str(&after[..=end]);
+            }
+            rest = &after[end + 1..];
+        }
+        text.push_str(rest);
+    }
+    if !text.trim().is_empty() {
+        pieces.push(PreviewPiece::Markdown(text));
+    }
+    pieces
+}
+
+/// Rewrites `[[Note Title]]` into links the preview can route back to us.
+fn preview_markdown(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    let mut in_fence = false;
+    while let Some(line_end) = rest
+        .find('\n')
+        .map(|i| i + 1)
+        .or((!rest.is_empty()).then_some(rest.len()))
+    {
+        let line = &rest[..line_end];
+        rest = &rest[line_end..];
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+        }
+        if in_fence || !line.contains("[[") {
+            out.push_str(line);
+            continue;
+        }
+        let mut s = line;
+        while let Some(start) = s.find("[[") {
+            let Some(len) = s[start + 2..].find("]]") else {
+                break;
+            };
+            let inner = &s[start + 2..start + 2 + len];
+            let (target, label) = inner.split_once('|').unwrap_or((inner, inner));
+            out.push_str(&s[..start]);
+            out.push_str(&format!("[{}](<notas:{}>)", label.trim(), target.trim()));
+            s = &s[start + 2 + len + 2..];
+        }
+        out.push_str(s);
+    }
+    out
+}
+
+fn relative_time(time: chrono::DateTime<chrono::Utc>) -> String {
+    let secs = (chrono::Utc::now() - time).num_seconds().max(0);
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{}m ago", secs / 60),
+        3600..=86_399 => format!("{}h ago", secs / 3600),
+        86_400..=604_799 => format!("{}d ago", secs / 86_400),
+        _ => time.format("%b %-d, %Y").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PreviewPiece, preview_markdown, split_images};
+    use std::path::Path;
+
+    #[test]
+    fn local_images_are_split_out() {
+        let pieces = split_images(
+            "intro ![a](../.attachments/x.png) tail\n![w](https://e.com/i.png)\n```\n![c](d.png)\n```\n",
+            Path::new("/v/Inbox"),
+        );
+        assert_eq!(pieces.len(), 3);
+        assert!(matches!(&pieces[0], PreviewPiece::Markdown(t) if t == "intro "));
+        assert!(
+            matches!(&pieces[1], PreviewPiece::Image { path } if path == Path::new("/v/Inbox/../.attachments/x.png"))
+        );
+        assert!(
+            matches!(&pieces[2], PreviewPiece::Markdown(t) if t.contains("e.com") && t.contains("![c](d.png)"))
+        );
+    }
+
+    #[test]
+    fn wiki_links_become_routable() {
+        assert_eq!(
+            preview_markdown("see [[Rust Tips]] and [[a|b]]\n```\n[[code]]\n```\n"),
+            "see [Rust Tips](<notas:Rust Tips>) and [b](<notas:a>)\n```\n[[code]]\n```\n"
+        );
+    }
+}

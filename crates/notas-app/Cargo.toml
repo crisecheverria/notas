@@ -1,0 +1,13 @@
+[package]
+name = "notas"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+notas-core.workspace = true
+anyhow.workspace = true
+gpui-kit.workspace = true
+chrono.workspace = true
+serde_json.workspace = true
+notify.workspace = true

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6d5dfc"/>
+      <stop offset="1" stop-color="#2b1f8f"/>
+    </linearGradient>
+    <linearGradient id="page" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#e9e8ff"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>
+      <stop offset="0.6" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#10084a" flood-opacity="0.45"/>
+    </filter>
+  </defs>
+  <!-- macOS icon grid: 824px tile centred on a 1024 canvas -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#gloss)"/>
+  <!-- page with folded corner -->
+  <g filter="url(#shadow)">
+    <path d="M300 220 H620 L744 344 V784 a40 40 0 0 1 -40 40 H340 a40 40 0 0 1 -40 -40 Z" fill="url(#page)"/>
+  </g>
+  <path d="M620 220 L744 344 H660 a40 40 0 0 1 -40 -40 Z" fill="#c9c6ff"/>
+  <!-- markdown-ish content: heading + lines -->
+  <rect x="352" y="400" width="220" height="38" rx="19" fill="#4b3bd8"/>
+  <rect x="352" y="478" width="340" height="24" rx="12" fill="#b9b6ec"/>
+  <rect x="352" y="526" width="300" height="24" rx="12" fill="#b9b6ec"/>
+  <rect x="352" y="574" width="340" height="24" rx="12" fill="#b9b6ec"/>
+  <circle cx="364" cy="652" r="13" fill="#4b3bd8"/>
+  <rect x="392" y="640" width="250" height="24" rx="12" fill="#b9b6ec"/>
+  <circle cx="364" cy="716" r="13" fill="#4b3bd8"/>
+  <rect x="392" y="704" width="200" height="24" rx="12" fill="#b9b6ec"/>
+</svg>
