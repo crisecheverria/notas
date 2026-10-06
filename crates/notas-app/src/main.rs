@@ -1,5 +1,6 @@
 mod app;
 mod finder;
+mod markdown;
 mod watcher;
 
 use gpui_kit::component::{Theme, ThemeMode};

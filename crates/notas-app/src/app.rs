@@ -15,6 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notas_core::{NewNote, NoteFilter, NoteMeta, NoteUpdate, Notebook, SortBy, Vault};
 
+use crate::markdown::preview_markdown;
 use crate::watcher::VaultWatcher;
 
 mod finder_ui;
@@ -1529,41 +1530,6 @@ fn split_images(md: &str, dir: &std::path::Path) -> Vec<PreviewPiece> {
     pieces
 }
 
-/// Rewrites `[[Note Title]]` into links the preview can route back to us.
-fn preview_markdown(body: &str) -> String {
-    let mut out = String::with_capacity(body.len());
-    let mut rest = body;
-    let mut in_fence = false;
-    while let Some(line_end) = rest
-        .find('\n')
-        .map(|i| i + 1)
-        .or((!rest.is_empty()).then_some(rest.len()))
-    {
-        let line = &rest[..line_end];
-        rest = &rest[line_end..];
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-        }
-        if in_fence || !line.contains("[[") {
-            out.push_str(line);
-            continue;
-        }
-        let mut s = line;
-        while let Some(start) = s.find("[[") {
-            let Some(len) = s[start + 2..].find("]]") else {
-                break;
-            };
-            let inner = &s[start + 2..start + 2 + len];
-            let (target, label) = inner.split_once('|').unwrap_or((inner, inner));
-            out.push_str(&s[..start]);
-            out.push_str(&format!("[{}](<notas:{}>)", label.trim(), target.trim()));
-            s = &s[start + 2 + len + 2..];
-        }
-        out.push_str(s);
-    }
-    out
-}
-
 fn relative_time(time: chrono::DateTime<chrono::Utc>) -> String {
     let secs = (chrono::Utc::now() - time).num_seconds().max(0);
     match secs {
@@ -1577,7 +1543,7 @@ fn relative_time(time: chrono::DateTime<chrono::Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{PreviewPiece, is_image_path, preview_markdown, split_images};
+    use super::{PreviewPiece, is_image_path, split_images};
     use std::path::Path;
 
     #[test]
@@ -1601,14 +1567,6 @@ mod tests {
         );
         assert!(
             matches!(&pieces[2], PreviewPiece::Markdown(t) if t.contains("e.com") && t.contains("![c](d.png)"))
-        );
-    }
-
-    #[test]
-    fn wiki_links_become_routable() {
-        assert_eq!(
-            preview_markdown("see [[Rust Tips]] and [[a|b]]\n```\n[[code]]\n```\n"),
-            "see [Rust Tips](<notas:Rust Tips>) and [b](<notas:a>)\n```\n[[code]]\n```\n"
         );
     }
 }

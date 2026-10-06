@@ -22,7 +22,7 @@ regex = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-std"] }
 rmcp = { version = "3.5", features = ["server", "transport-io", "macros"] }
 schemars = "1"
-gpui-kit = { version = "0.7.1", features = ["tree-sitter-markdown", "tree-sitter-markdown-inline", "tree-sitter-rust", "tree-sitter-javascript", "tree-sitter-typescript", "tree-sitter-python", "tree-sitter-bash", "tree-sitter-yaml", "tree-sitter-toml", "tree-sitter-sql", "tree-sitter-java", "tree-sitter-go"] }
+gpui-kit = { version = "0.7.1", features = ["tree-sitter-languages", "tree-sitter-markdown-inline"] }
 
 [profile.dev.package."*"]
 opt-level = 2
