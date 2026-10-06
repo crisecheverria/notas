@@ -149,4 +149,4 @@ Optional and off by default. Toggle it with `⌘⇧V`; the choice is saved in `~
 
 ## License
 
-The crates declare the MIT license in `Cargo.toml`.
+[MIT](LICENSE). Copyright (c) 2026 Cristian Echeverria.
