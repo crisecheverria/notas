@@ -46,6 +46,31 @@ enum ViewMode {
     Preview,
 }
 
+/// Payload while a note row is dragged towards a notebook in the sidebar.
+#[derive(Clone)]
+struct DraggedNote {
+    id: String,
+    title: SharedString,
+}
+
+struct DragPreview(SharedString);
+
+impl Render for DragPreview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .text_sm()
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .border_1()
+            .border_color(theme.border)
+            .child(self.0.clone())
+    }
+}
+
 struct OpenNote {
     id: String,
     title: String,
@@ -775,6 +800,21 @@ impl NotasApp {
         self.toggle_pin(cx);
     }
 
+    fn move_note_to(&mut self, id: &str, notebook: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(cx);
+        match self.vault.update_note(
+            id,
+            NoteUpdate {
+                notebook: Some(notebook.to_string()),
+                ..Default::default()
+            },
+        ) {
+            Ok(note) => self.status = format!("Moved “{}” to {notebook}", note.title).into(),
+            Err(err) => self.status = format!("{err:#}").into(),
+        }
+        self.reload_from_disk(window, cx);
+    }
+
     // ---- rendering -------------------------------------------------------
 
     fn render_sidebar_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -830,7 +870,10 @@ impl NotasApp {
         let mut books = v_flex().gap_px();
         for book in &self.notebooks {
             let depth = book.path.matches('/').count();
-            books = books.child(item(
+            let target = book.path.clone();
+            let accent = cx.theme().sidebar_accent;
+            books = books.child(
+                item(
                 format!("book-{}", book.path).into(),
                 if depth == 0 {
                     IconName::Notebook
@@ -842,7 +885,12 @@ impl NotasApp {
                 depth,
                 Section::Notebook(book.path.clone()),
                 cx,
-            ));
+            )
+                .drag_over::<DraggedNote>(move |d, _, _, _| d.bg(accent))
+                .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
+                    this.move_note_to(&dragged.id, &target, window, cx)
+                })),
+            );
         }
         let mut tags = v_flex().gap_px();
         for (tag, count) in &self.tags {
@@ -1060,6 +1108,13 @@ impl NotasApp {
                                     .children(note.tags.iter().take(3).map(|t| {
                                         div().text_color(theme.link).child(format!("#{t}"))
                                     })),
+                            )
+                            .on_drag(
+                                DraggedNote {
+                                    id: id.clone(),
+                                    title: note.title.clone().into(),
+                                },
+                                |dragged, _, _, cx| cx.new(|_| DragPreview(dragged.title.clone())),
                             )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_note(&id, window, cx)
