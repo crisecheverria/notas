@@ -15,6 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use notas_core::{NewNote, NoteFilter, NoteMeta, NoteUpdate, Notebook, SortBy, Vault};
 
+use crate::glass;
 use crate::markdown::preview_markdown;
 use crate::vim::Vim;
 use crate::watcher::VaultWatcher;
@@ -769,7 +770,7 @@ impl NotasApp {
 
     // ---- rendering -------------------------------------------------------
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar_content(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |id: SharedString,
                     icon: IconName,
                     label: SharedString,
@@ -865,8 +866,7 @@ impl NotasApp {
             .size_full()
             .bg(if self.glass { gpui::transparent_black() } else { theme.sidebar })
             .text_color(theme.sidebar_foreground)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
+            .when(!self.glass, |d| d.border_r_1().border_color(theme.sidebar_border))
             .child(
                 h_flex()
                     .px_3()
@@ -940,6 +940,36 @@ impl NotasApp {
                         d.child(heading("TAGS", cx)).child(tags)
                     }),
             )
+    }
+
+    /// The sidebar. With glass it floats as a rounded panel inset from the
+    /// window edges, and reports its bounds so the native glass view follows.
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if !self.glass {
+            return self.render_sidebar_content(cx).into_any_element();
+        }
+        let chrome = self.chrome_hex(cx);
+        div()
+            .size_full()
+            .bg(gpui::rgb(chrome))
+            .p(px(8.))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .rounded(px(glass::PANEL_RADIUS))
+                    .overflow_hidden()
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| glass::set_panel(bounds, chrome),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(self.render_sidebar_content(cx)),
+            )
+            .into_any_element()
     }
 
     fn render_note_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1498,6 +1528,11 @@ impl NotasApp {
         };
         gpui::rgb(hex).into()
     }
+
+    /// Solid color around the floating sidebar panel (0xRRGGBB).
+    fn chrome_hex(&self, cx: &App) -> u32 {
+        if cx.theme().is_dark() { 0x161618 } else { 0xe9e9eb }
+    }
 }
 
 impl Render for NotasApp {
@@ -1521,6 +1556,7 @@ impl Render for NotasApp {
             .bg(if self.glass { gpui::transparent_black() } else { cx.theme().background })
             .text_color(cx.theme().foreground)
             .child(if self.full_width {
+                glass::hide_panel();
                 div()
                     .flex_1()
                     .min_h_0()
