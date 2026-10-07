@@ -21,6 +21,7 @@ use crate::vim::Vim;
 use crate::watcher::VaultWatcher;
 
 mod finder_ui;
+mod update_ui;
 mod vim_ui;
 use crate::{
     DeleteNote, FocusSearch, NewNote as NewNoteAction, OpenFinder, SaveNote, ShowMcp,
@@ -76,6 +77,9 @@ pub struct NotasApp {
     new_notebook: Entity<InputState>,
     adding_notebook: bool,
     show_mcp: bool,
+    update_state: Option<update_ui::UpdateState>,
+    /// Newer version found by a background check, shown in the status bar.
+    update_hint: Option<String>,
     finder: Option<finder_ui::Finder>,
     vim: Vim,
     vim_enabled: bool,
@@ -231,6 +235,8 @@ impl NotasApp {
             new_notebook,
             adding_notebook: false,
             show_mcp: false,
+            update_state: None,
+            update_hint: Self::persisted_update_hint(),
             finder: None,
             vim: Vim::new(),
             vim_enabled: crate::settings::Settings::load().vim,
@@ -250,6 +256,7 @@ impl NotasApp {
             this.create_welcome_note(window, cx);
         }
         this.focus_handle.focus(window, cx);
+        Self::spawn_startup_update_check(cx);
         this
     }
 
@@ -1483,6 +1490,20 @@ impl NotasApp {
             .border_color(theme.status_bar_border)
             .text_color(theme.muted_foreground)
             .child(div().flex_1().truncate().child(self.status.clone()))
+            .when_some(self.update_hint.clone(), |d, version| {
+                let (accent, hover) = (theme.primary, theme.foreground);
+                d.child(
+                    div()
+                        .id("update-hint")
+                        .cursor_pointer()
+                        .text_color(accent)
+                        .hover(move |d| d.text_color(hover))
+                        .child(format!("Update available: {version}"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.on_check_updates(&crate::CheckForUpdates, window, cx)
+                        })),
+                )
+            })
             .when(self.vim_enabled, |d| {
                 d.child(
                     div()
@@ -1549,6 +1570,7 @@ impl Render for NotasApp {
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_toggle_pin))
             .on_action(cx.listener(Self::on_show_mcp))
+            .on_action(cx.listener(Self::on_check_updates))
             .on_action(cx.listener(Self::on_open_finder))
             .on_action(cx.listener(Self::on_toggle_vim))
             .on_action(cx.listener(Self::on_toggle_full_width))
@@ -1586,6 +1608,7 @@ impl Render for NotasApp {
             })
             .child(self.render_status_bar(cx))
             .children(self.show_mcp.then(|| self.render_mcp_panel(cx)))
+            .children(self.update_state.is_some().then(|| self.render_update_panel(cx)))
             .children(self.finder.is_some().then(|| self.render_finder(cx)))
     }
 }

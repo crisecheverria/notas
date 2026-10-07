@@ -16,10 +16,9 @@ impl NotasApp {
     ) {
         self.vim_enabled = !self.vim_enabled;
         self.vim.reset();
-        Settings {
-            vim: self.vim_enabled,
-        }
-        .save();
+        let mut settings = Settings::load();
+        settings.vim = self.vim_enabled;
+        settings.save();
         self.status = if self.vim_enabled {
             "Vim mode on: Esc for Normal mode, i to insert. Toggle again with ⌘⇧V.".into()
         } else {

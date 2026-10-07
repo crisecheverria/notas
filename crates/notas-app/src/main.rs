@@ -3,6 +3,7 @@ mod finder;
 mod glass;
 mod markdown;
 mod settings;
+mod updater;
 mod vim;
 mod watcher;
 
@@ -24,6 +25,7 @@ actions!(
         DeleteNote,
         TogglePin,
         ShowMcp,
+        CheckForUpdates,
         OpenFinder,
         ToggleVim,
         ToggleFullWidth,
@@ -50,6 +52,7 @@ fn main() {
                 Menu {
                     name: "Notas".into(),
                     items: vec![
+                        MenuItem::action("Check for Updates…", CheckForUpdates),
                         MenuItem::action("MCP Server…", ShowMcp),
                         MenuItem::separator(),
                         MenuItem::action("Quit Notas", Quit),

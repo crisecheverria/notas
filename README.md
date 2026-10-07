@@ -13,6 +13,7 @@ Inspired by [Inkdrop](https://www.inkdrop.app): a fast native app instead of Ele
 - `[[Wiki links]]` between notes (clicking a link to a missing note creates it)
 - Paste or drag images into a note; they are stored in the vault and shown in the preview
 - Optional Vim mode, a full-width focus mode and dark mode
+- In-app updates: check, download, verify and install from the Notas menu
 
 **Organising and finding**
 - Notebooks are folders (nesting allowed), plus tags, pinned notes, statuses and backlinks
@@ -146,6 +147,10 @@ Optional and off by default. Toggle it with `⌘⇧V`; the choice is saved in `~
 - Motions: `h j k l w b e W B E 0 ^ $ gg G { } f F t T ; ,`, with counts such as `3w`.
 - Operators: `d c y` with a motion or text object (`iw aw i" i( i[ i{`), `dd cc yy`, and `x X D C s S Y p P J r ~ u Ctrl-R`.
 - Not included: `.` repeat, `/` search, `:` commands, macros and registers.
+
+## Updates
+
+**Notas → Check for Updates…** looks for a newer release, and **Download and Install** fetches it, verifies the signature and notarization (and that it comes from the same developer), then restarts into the new version. Notas also checks quietly a few seconds after launch, at most once a day, and shows `Update available` in the status bar when there is one. To turn the automatic check off, set `"check_updates": false` in `~/Library/Application Support/Notas/settings.json`. Builds that are not an installed app (for example `cargo run`) can see updates but not install them.
 
 ## License
 
