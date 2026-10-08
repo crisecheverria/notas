@@ -10,7 +10,7 @@
 //!
 //! Supported: modes Normal/Insert/Visual/Visual-line; motions `h j k l w b e W
 //! B E 0 ^ $ gg G { } f F t T ; ,`; operators `d c y` with motions, counts and
-//! the text objects `iw aw i" a" i( a( i[ a[ i{ a{`; `dd cc yy`; and `x X D C
+//! the text objects `iw aw i" a" i( a( i[ a[ i{ a{`; `dd cc yy`; and `/ ? n N` search, `x X D C
 //! s S Y p P J r ~ u Ctrl-R i a I A o O`.
 
 use std::ops::Range;
@@ -102,6 +102,10 @@ pub struct Vim {
     head: usize,
     want_col: Option<usize>,
     last_find: Option<(char, bool, bool)>,
+    /// The `/` or `?` command line being typed: (forward, query).
+    search: Option<(bool, String)>,
+    /// Last executed search, repeated by `n` / `N`: (forward, query).
+    last_search: Option<(bool, String)>,
     /// The selection we last asked the editor to show; a different one means
     /// the user moved the cursor with the mouse.
     shown: Option<Range<usize>>,
@@ -126,6 +130,8 @@ impl Vim {
             head: 0,
             want_col: None,
             last_find: None,
+            search: None,
+            last_search: None,
             shown: None,
         }
     }
@@ -139,11 +145,15 @@ impl Vim {
     pub fn reset(&mut self) {
         self.mode = Mode::Normal;
         self.clear_pending();
+        self.search = None;
         self.shown = None;
     }
 
     /// Status-bar text, e.g. `-- NORMAL --` or `-- VISUAL --  2d`.
     pub fn label(&self) -> String {
+        if let Some((forward, query)) = &self.search {
+            return format!("{}{query}", if *forward { '/' } else { '?' });
+        }
         let mode = match self.mode {
             Mode::Normal => "-- NORMAL --",
             Mode::Insert => "-- INSERT --",
@@ -300,7 +310,63 @@ impl Vim {
 
     // ---- normal mode -----------------------------------------------------
 
+    fn search_key(&mut self, key: Key, text: &str) -> Effect {
+        let Some((forward, mut query)) = self.search.take() else {
+            return Effect::default();
+        };
+        match key {
+            Key::Esc => return self.show(text),
+            Key::Enter => {
+                if !query.is_empty() {
+                    self.last_search = Some((forward, query));
+                }
+                return self.repeat_search(false, text);
+            }
+            Key::Backspace => {
+                if query.pop().is_none() {
+                    return self.show(text);
+                }
+            }
+            Key::Char(c) => query.push(c),
+            _ => {}
+        }
+        self.search = Some((forward, query));
+        Effect {
+            handled: true,
+            ..Default::default()
+        }
+    }
+
+    /// Jumps to the next match of the last search (`reverse` flips direction).
+    fn repeat_search(&mut self, reverse: bool, text: &str) -> Effect {
+        let Some((forward, query)) = self.last_search.clone() else {
+            return self.show(text);
+        };
+        let forward = forward != reverse;
+        // Smartcase: ignore case unless the query has an uppercase letter.
+        let fold = !query.chars().any(|c| c.is_uppercase());
+        let (hay, needle) = if fold {
+            (text.to_ascii_lowercase(), query.to_ascii_lowercase())
+        } else {
+            (text.to_string(), query)
+        };
+        let starts: Vec<usize> = hay.match_indices(&needle).map(|(i, _)| i).collect();
+        let found = if forward {
+            starts.iter().find(|&&i| i > self.head).or(starts.first())
+        } else {
+            starts.iter().rev().find(|&&i| i < self.head).or(starts.last())
+        };
+        if let Some(&at) = found {
+            self.head = at;
+            self.want_col = None;
+        }
+        self.show(text)
+    }
+
     fn normal_key(&mut self, key: Key, text: &str) -> Effect {
+        if self.search.is_some() {
+            return self.search_key(key, text);
+        }
         let c = match key {
             Key::Char(c) => c,
             Key::Esc => {
@@ -323,6 +389,19 @@ impl Vim {
 
         if let Some(prefix) = self.prefix.take() {
             return self.prefixed(prefix, c, text);
+        }
+
+        if matches!(c, '/' | '?') && key == Key::Char(c) {
+            self.clear_pending();
+            self.search = Some((c == '/', String::new()));
+            return Effect {
+                handled: true,
+                ..Default::default()
+            };
+        }
+        if matches!(c, 'n' | 'N') && self.op.is_none() {
+            self.clear_pending();
+            return self.repeat_search(c == 'N', text);
         }
 
         if c.is_ascii_digit() && (c != '0' || self.pending_count().is_some()) {
@@ -1489,6 +1568,7 @@ mod tests {
             for ch in keys.chars() {
                 let key = match ch {
                     '\u{1b}' => Key::Esc,
+                    '\r' => Key::Enter,
                     c => Key::Char(c),
                 };
                 self.press(key);
@@ -1676,5 +1756,18 @@ mod tests {
     fn paragraphs() {
         assert_eq!(run("|a\nb\n\nc", "}"), "a\nb\n|\nc");
         assert_eq!(run("a\nb\n\n|c", "{"), "a\nb\n|\nc");
+    }
+
+    #[test]
+    fn search_and_repeat() {
+        assert_eq!(run("|foo bar foo baz foo", "/foo\r"), "foo bar |foo baz foo");
+        assert_eq!(run("|foo bar foo baz foo", "/foo\rn"), "foo bar foo baz |foo");
+        assert_eq!(run("|foo bar foo baz foo", "/foo\rnn"), "|foo bar foo baz foo");
+        assert_eq!(run("|foo bar foo baz foo", "/foo\rnN"), "foo bar |foo baz foo");
+        assert_eq!(run("foo |bar", "/FOO\r"), "foo |bar");
+        assert_eq!(run("Foo |bar", "/Foo\r"), "|Foo bar");
+        assert_eq!(run("foo |bar", "/foo\r"), "|foo bar");
+        assert_eq!(run("a |b a", "?a\r"), "|a b a");
+        assert_eq!(run("|ab", "/b\u{1b}"), "|ab");
     }
 }
