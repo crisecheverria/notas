@@ -46,6 +46,7 @@ fn main() {
         .with_assets(assets::AllAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            cx.set_reduce_motion(glass::system_reduce_motion());
             bind_keys(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.set_menus(vec![

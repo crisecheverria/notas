@@ -30,6 +30,12 @@ pub fn hide_panel() {
     imp::hide_panel()
 }
 
+/// The system "Reduce motion" accessibility setting. GPUI does not read it
+/// itself, so `main` copies it into `App::set_reduce_motion` at launch.
+pub fn system_reduce_motion() -> bool {
+    imp::system_reduce_motion()
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::cell::RefCell;
@@ -136,6 +142,10 @@ mod imp {
         });
     }
 
+    pub fn system_reduce_motion() -> bool {
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    }
+
     pub fn hide_panel() {
         PANEL.with(|p| {
             if let Some(panel) = p.borrow().as_ref() {
@@ -155,4 +165,7 @@ mod imp {
     }
     pub fn set_panel(_bounds: Bounds<Pixels>, _chrome: u32) {}
     pub fn hide_panel() {}
+    pub fn system_reduce_motion() -> bool {
+        false
+    }
 }

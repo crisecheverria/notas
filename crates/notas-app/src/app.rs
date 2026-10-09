@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, Theme, ThemeMode,
     button::{Button, ButtonVariants as _},
-    h_flex, h_resizable,
+    ResizableState, h_flex, h_resizable,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     resizable_panel,
     text::TextView,
@@ -29,6 +29,15 @@ use crate::{
 };
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(700);
+/// Sidebar and note list widths before the user drags a divider.
+const SIDEBAR_WIDTH: f32 = 230.;
+const LIST_WIDTH: f32 = 320.;
+/// Critically damped (no overshoot): stiffness 170, damping ≈ 2·√(170·1),
+/// mass 1. About 300 ms to cover 90% of the distance.
+const PANES_SPRING: SpringConfig = SpringConfig::new(170., 26., 1.);
+/// After closing, the hidden panes are unmounted once the spring has settled,
+/// so their inputs can't take focus while off screen.
+const PANES_SETTLE: Duration = Duration::from_millis(900);
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, PartialEq, Eq)]
@@ -110,6 +119,12 @@ pub struct NotasApp {
     vim_enabled: bool,
     /// Hides the sidebar and note list so the editor spans the window.
     full_width: bool,
+    /// Panel widths of the main layout, kept across open and close.
+    layout: Entity<ResizableState>,
+    /// The panes have finished sliding out and are no longer rendered.
+    panes_hidden: bool,
+    /// Bumped on every toggle, so a stale settle timer does nothing.
+    panes_generation: u64,
     /// Liquid Glass backdrop is active, so side panels draw translucent.
     glass: bool,
     editor: Entity<EditorState>,
@@ -266,6 +281,9 @@ impl NotasApp {
             vim: Vim::new(),
             vim_enabled: crate::settings::Settings::load().vim,
             full_width: false,
+            layout: cx.new(|_| ResizableState::default()),
+            panes_hidden: false,
+            panes_generation: 0,
             glass,
             _finder_keys: finder_keys,
             editor,
@@ -767,6 +785,22 @@ impl NotasApp {
         cx: &mut Context<Self>,
     ) {
         self.full_width = !self.full_width;
+        self.panes_hidden = false;
+        self.panes_generation += 1;
+        if self.full_width {
+            let generation = self.panes_generation;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PANES_SETTLE).await;
+                this.update(cx, |this, cx| {
+                    if this.full_width && this.panes_generation == generation {
+                        this.panes_hidden = true;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         if self.full_width && self.open.is_some() {
             if self.mode == ViewMode::Preview {
                 self.mode = ViewMode::Split;
@@ -995,6 +1029,64 @@ impl NotasApp {
                         d.child(heading("TAGS", cx)).child(tags)
                     }),
             )
+    }
+
+    /// The sidebar, note list and editor. Closing slides the sidebar and list
+    /// out to the left on a spring while the editor grows to fill the space.
+    ///
+    /// The panel group keeps a constant width (window + side panes) so the
+    /// resizable layout never rescales the panes mid-slide: the whole group
+    /// moves left by the hidden amount, and the editor gets matching right
+    /// padding for the part that sticks out past the window. Dividers and
+    /// dragged widths survive. Respects reduce motion.
+    fn render_panes(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = !self.full_width;
+        let hidden = self.panes_hidden;
+        if hidden {
+            glass::hide_panel();
+        }
+        let side_width = match self.layout.read(cx).sizes().as_slice() {
+            [sidebar, list, ..] if *sidebar + *list > px(0.) => *sidebar + *list,
+            _ => px(SIDEBAR_WIDTH + LIST_WIDTH),
+        };
+        let spring = || SpringAnimation::new(PANES_SPRING).to(AnimationPhase::from(open));
+        let blank = || div().into_any_element();
+
+        // Same spring, same target: stays in step with the group's slide.
+        let editor = div()
+            .size_full()
+            .child(self.render_editor(cx))
+            .with_spring("panes-editor", spring(), move |d, phase| {
+                d.pr(side_width * phase.0)
+            });
+
+        let group = h_resizable("main")
+            .with_state(&self.layout)
+            .child(
+                resizable_panel()
+                    .size(px(SIDEBAR_WIDTH))
+                    .size_range(px(160.)..px(400.))
+                    .child(if hidden { blank() } else { self.render_sidebar(cx) }),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(LIST_WIDTH))
+                    .size_range(px(220.)..px(560.))
+                    .child(if hidden { blank() } else { self.render_note_list(cx).into_any_element() }),
+            )
+            .child(resizable_panel().child(editor));
+
+        div().flex_1().min_h_0().relative().overflow_hidden().child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .child(group)
+                .with_spring("panes", spring(), move |d, phase| {
+                    d.left(-(side_width * (1. - phase.0)))
+                        .right(-(side_width * phase.0))
+                }),
+        )
     }
 
     /// The sidebar. With glass it floats as a rounded panel inset from the
@@ -1632,35 +1724,7 @@ impl Render for NotasApp {
             .relative()
             .bg(if self.glass { gpui::transparent_black() } else { cx.theme().background })
             .text_color(cx.theme().foreground)
-            .child(if self.full_width {
-                glass::hide_panel();
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_editor(cx))
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        h_resizable("main")
-                            .child(
-                                resizable_panel()
-                                    .size(px(230.))
-                                    .size_range(px(160.)..px(400.))
-                                    .child(self.render_sidebar(cx)),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .size(px(320.))
-                                    .size_range(px(220.)..px(560.))
-                                    .child(self.render_note_list(cx)),
-                            )
-                            .child(resizable_panel().child(self.render_editor(cx))),
-                    )
-                    .into_any_element()
-            })
+            .child(self.render_panes(cx))
             .child(self.render_status_bar(cx))
             .children(self.show_mcp.then(|| self.render_mcp_panel(cx)))
             .children(self.update_state.is_some().then(|| self.render_update_panel(cx)))
