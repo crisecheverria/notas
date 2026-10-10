@@ -162,6 +162,11 @@ fn mark_color(note: &Annotation, dark: bool, fade: f32) -> Hsla {
     hsla(base.h, base.s * 0.85, if dark { 0.72 } else { base.l }, alpha * fade)
 }
 
+/// "1 question", "2 questions", "0 questions".
+pub(super) fn count_label(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
 /// Eases `t` in after `delay` (both 0..1), for staggered entrances.
 fn delayed(delay: f32) -> impl Fn(f32) -> f32 {
     let ease = ease_out_quint();
@@ -1318,8 +1323,9 @@ impl NotasApp {
         }
 
         let dark = theme.is_dark();
-        let count_pill = |count: usize, label: &'static str, tint: Hsla| {
-            super::modal::pill(format!("{count} {label}"), tint, dark).font_weight(FontWeight::NORMAL)
+        let count_pill = |count: usize, one: &'static str, many: &'static str, tint: Hsla| {
+            super::modal::pill(count_label(count, one, many), tint, dark)
+                .font_weight(FontWeight::NORMAL)
         };
 
         let mut cards = v_flex().gap_3();
@@ -1413,8 +1419,18 @@ impl NotasApp {
                                 .child(
                                     h_flex()
                                         .gap_1()
-                                        .child(count_pill(questions, "questions", hsla(0.75, 0.70, 0.70, 1.)))
-                                        .child(count_pill(highlights, "highlights", solid_color(Color::Yellow))),
+                                        .child(count_pill(
+                                            questions,
+                                            "question",
+                                            "questions",
+                                            hsla(0.75, 0.70, 0.70, 1.),
+                                        ))
+                                        .child(count_pill(
+                                            highlights,
+                                            "highlight",
+                                            "highlights",
+                                            solid_color(Color::Yellow),
+                                        )),
                                 ),
                         )
                         .child(
@@ -1876,7 +1892,7 @@ impl NotasApp {
 mod tests {
     // Not `use super::*`: through the app module's glob imports that would
     // bring in gpui's `test` attribute and shadow the standard one.
-    use super::{ai_glow, delayed, disjoint, mark_color, reader_colors};
+    use super::{ai_glow, count_label, delayed, disjoint, mark_color, reader_colors};
     use crate::annotations::{Annotation, Color, Kind};
     use crate::settings::ReaderTheme;
     use gpui_kit::component::text::RangeHighlight;
@@ -1942,5 +1958,12 @@ mod tests {
         assert!(ai_glow(0., 0., true).iter().all(|s| s.color.a == 0.));
         // Light mode glows less.
         assert!(ai_glow(0., 1., false)[0].color.a < start[0].color.a);
+    }
+
+    #[test]
+    fn counts_use_the_singular_for_one() {
+        assert_eq!(count_label(1, "question", "questions"), "1 question");
+        assert_eq!(count_label(0, "highlight", "highlights"), "0 highlights");
+        assert_eq!(count_label(2, "highlight", "highlights"), "2 highlights");
     }
 }

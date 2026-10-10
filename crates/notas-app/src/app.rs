@@ -1711,7 +1711,7 @@ impl NotasApp {
             })
             .when_some(self.open.as_ref(), |d, open| {
                 d.child(open.path.clone())
-                    .child(format!("{words} words"))
+                    .child(reader_ui::count_label(words, "word", "words"))
                     .child(if self.dirty { "Editing…" } else { "Saved" })
             })
     }
