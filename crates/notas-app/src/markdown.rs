@@ -48,6 +48,34 @@ pub fn preview_markdown(body: &str) -> String {
     out
 }
 
+/// Splits Markdown into its top-level blocks (paragraphs, headings, lists,
+/// tables, quotes, fenced code) at blank lines, never inside a fence. The
+/// reading view renders one block per row so cards can sit beside the
+/// paragraph they belong to.
+pub fn split_blocks(markdown: &str) -> Vec<String> {
+    let mut blocks = Vec::new();
+    let mut block = String::new();
+    let mut in_fence = false;
+    for line in markdown.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+        }
+        if !in_fence && line.trim().is_empty() {
+            if !block.trim().is_empty() {
+                blocks.push(std::mem::take(&mut block));
+            }
+            block.clear();
+            continue;
+        }
+        block.push_str(line);
+    }
+    if !block.trim().is_empty() {
+        blocks.push(block);
+    }
+    blocks
+}
+
 /// Maps common fence language names the highlighter doesn't know onto ones it
 /// does (`zsh` → `bash`), leaving everything else untouched.
 pub fn normalize_fence_language(line: &str) -> String {
@@ -356,6 +384,22 @@ mod tests {
         ] {
             assert!(registry.language(name).is_some(), "no grammar for {name}");
         }
+    }
+
+    #[test]
+    fn splits_into_blocks_at_blank_lines() {
+        let md = "# Title\n\nFirst para\nstill first.\n\n\n- a\n- b\n\n```rust\nfn a() {}\n\nfn b() {}\n```\n\nLast";
+        assert_eq!(
+            split_blocks(md),
+            vec![
+                "# Title\n",
+                "First para\nstill first.\n",
+                "- a\n- b\n",
+                "```rust\nfn a() {}\n\nfn b() {}\n```\n",
+                "Last",
+            ]
+        );
+        assert!(split_blocks("\n\n  \n").is_empty());
     }
 
     #[test]

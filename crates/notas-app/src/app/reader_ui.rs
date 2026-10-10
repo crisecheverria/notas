@@ -6,8 +6,10 @@
 //! `## Annotations` section (see `crate::annotations`), so saving, reloading
 //! and agents over MCP all see them as ordinary Markdown.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::component::Disableable as _;
@@ -18,6 +20,7 @@ use gpui_kit::component::text::{RangeHighlight, SelectionFormat, TextViewState};
 use super::*;
 use crate::annotations::{self, Annotation, Color, Item, Kind};
 use crate::settings::{ReaderFont, ReaderSettings, ReaderSpacing, ReaderTheme, ReaderWidth, Settings};
+use crate::markdown::split_blocks;
 use crate::{ImportArticle, article, claude};
 
 /// How long the reading view waits for its text to be parsed before it gives
@@ -25,6 +28,16 @@ use crate::{ImportArticle, article, claude};
 const HIGHLIGHT_TRIES: usize = 40;
 const HIGHLIGHT_RETRY: Duration = Duration::from_millis(50);
 const PANEL_WIDTH: f32 = 320.;
+/// The margin column of cards pinned beside their paragraphs.
+const MARGIN_WIDTH: f32 = 260.;
+const MARGIN_GAP: f32 = 28.;
+/// Answers longer than this are clamped in the margin until clicked.
+const MARGIN_CLAMP_CHARS: usize = 240;
+const MARGIN_LINES: usize = 5;
+/// Space between stacked margin cards.
+const MARGIN_STACK_GAP: f32 = 10.;
+/// Height assumed for a card before it has been measured.
+const MARGIN_CARD_GUESS: f32 = 120.;
 /// Gap between the floating Notebook panel and the window edges.
 const PANEL_INSET: f32 = 12.;
 /// The Notebook panel springs open and closed like the sidebar: critically
@@ -36,6 +49,60 @@ const FRAME: Duration = Duration::from_millis(16);
 /// Cards slide in, each a little after the one above it.
 const CARD_IN: Duration = Duration::from_millis(420);
 const CARD_STAGGER: f32 = 0.08;
+
+/// Positions measured while laying out the reading view, all relative to the
+/// top of the article column. Margin cards are placed from these, so they
+/// hang beside their paragraph without stretching it.
+#[derive(Default)]
+struct MarginLayout {
+    column_top: f32,
+    /// Top and bottom of each paragraph block.
+    blocks: HashMap<usize, (f32, f32)>,
+    /// Height of each margin card, by annotation item index.
+    cards: HashMap<usize, f32>,
+}
+
+/// Stacks margin cards: each wants to sit at its paragraph's top, but goes
+/// below the previous card when that one is still in the way. Takes
+/// `(anchor_top, height)` in reading order and returns each card's top.
+fn stack_cards(cards: &[(f32, f32)], gap: f32) -> Vec<f32> {
+    let mut free = f32::MIN;
+    cards
+        .iter()
+        .map(|&(anchor, height)| {
+            let top = anchor.max(free);
+            free = top + height + gap;
+            top
+        })
+        .collect()
+}
+
+/// A zero-size probe that records an element's bounds during layout and asks
+/// for another frame when they moved, so margin cards follow reflows.
+fn measure(
+    layout: Rc<RefCell<MarginLayout>>,
+    record: impl Fn(&mut MarginLayout, Bounds<Pixels>) -> bool + 'static,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            if record(&mut layout.borrow_mut(), bounds) {
+                window.refresh();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// Stores `value` in `slot` and reports whether it moved by half a pixel or more.
+fn update(slot: &mut f32, value: f32) -> bool {
+    let moved = (*slot - value).abs() >= 0.5;
+    if moved {
+        *slot = value;
+    }
+    moved
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Filter {
@@ -73,13 +140,18 @@ pub struct Reader {
     pub(super) ask_input: Entity<InputState>,
     pending: HashSet<Pending>,
     filter: Filter,
+    /// The Notebook overview panel. While it is open the margin cards hide.
     show_panel: bool,
+    /// Margin cards opened to their full answer, by kind and passage.
+    expanded: HashSet<(Kind, String)>,
     pub(super) settings_popup: super::modal::Presence,
     settings: ReaderSettings,
     /// The text size slider in the reading settings.
     pub(super) size_slider: Entity<SliderState>,
     scroll: ScrollHandle,
     highlight_task: Option<Task<()>>,
+    /// Where paragraphs and margin cards were laid out last frame.
+    margin_layout: Rc<RefCell<MarginLayout>>,
     /// The newest passage and when it was marked, so its highlight fades in.
     fresh: Option<(String, Instant)>,
     /// The "Import article" dialog.
@@ -105,6 +177,7 @@ impl Reader {
             pending: HashSet::new(),
             filter: Filter::All,
             show_panel: false,
+            expanded: HashSet::new(),
             settings_popup: Default::default(),
             settings: Settings::load().reader,
             size_slider: cx.new(|_| {
@@ -116,6 +189,7 @@ impl Reader {
             }),
             scroll: ScrollHandle::new(),
             highlight_task: None,
+            margin_layout: Rc::default(),
             fresh: None,
             import: Default::default(),
             toolbar: Default::default(),
@@ -319,9 +393,12 @@ impl NotasApp {
         let mut sources = Vec::new();
         for piece in split_images(&markdown, &dir) {
             match piece {
+                // One block per row, so cards can sit beside their paragraph.
                 PreviewPiece::Markdown(md) => {
-                    pieces.push(Piece::Text(sources.len()));
-                    sources.push(md);
+                    for block in split_blocks(&md) {
+                        pieces.push(Piece::Text(sources.len()));
+                        sources.push(block);
+                    }
                 }
                 PreviewPiece::Image { path } => pieces.push(Piece::Image(path)),
             }
@@ -413,8 +490,9 @@ impl NotasApp {
                 }
                 let ranges = marks
                     .iter()
-                    .filter_map(|(quote, color)| {
-                        annotations::find_loose(text.as_str(), quote)
+                    .flat_map(|(quote, color)| {
+                        annotations::quote_ranges(text.as_str(), quote)
+                            .into_iter()
                             .map(|range| RangeHighlight::new(range, *color))
                     })
                     .collect();
@@ -431,7 +509,10 @@ impl NotasApp {
         for state in &self.reader.states {
             let found = state.update(cx, |state, cx| {
                 let text = state.rendered_text();
-                match annotations::find_loose(text.as_str(), quote) {
+                if !annotations::starts_in(text.as_str(), quote) {
+                    return false;
+                }
+                match annotations::quote_ranges(text.as_str(), quote).into_iter().next() {
                     Some(range) => state.reveal_range(range, cx).is_ok(),
                     None => false,
                 }
@@ -445,12 +526,15 @@ impl NotasApp {
     // ---- selection and annotations ---------------------------------------
 
     fn capture_selection(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let quote = self
+        // A selection across paragraphs is spread over their views, in order.
+        let parts: Vec<String> = self
             .reader
             .states
             .iter()
             .map(|s| s.read(cx).selected_text())
-            .find(|t| !t.trim().is_empty());
+            .filter(|t| !t.trim().is_empty())
+            .collect();
+        let quote = (!parts.is_empty()).then(|| parts.join("\n"));
         self.reader.asking = false;
         self.reader.selection = quote.map(|quote| Selection {
             quote: quote.trim().to_string(),
@@ -493,7 +577,6 @@ impl NotasApp {
 
     fn highlight_selection(&mut self, color: Color, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.reader.selection.take() else { return };
-        self.reader.show_panel = true;
         self.reader.fresh = Some((selection.quote.clone(), Instant::now()));
         self.edit_annotations(window, cx, |items| {
             items.push(Item::Note(Annotation::highlight(&selection.quote, color)));
@@ -518,7 +601,6 @@ impl NotasApp {
             question: note.question.clone(),
         };
         self.reader.pending.insert(pending.clone());
-        self.reader.show_panel = true;
         self.reader.fresh = Some((note.quote.clone(), Instant::now()));
         self.edit_annotations(window, cx, |items| items.push(Item::Note(note)));
         self.clear_reader_selection(cx);
@@ -696,12 +778,10 @@ impl NotasApp {
         cx.notify();
     }
 
-    /// Shows the Notebook panel when the note has highlights or questions,
-    /// and hides it otherwise. Called when a note is opened.
+    /// Cards are pinned in the margin beside their passages, so a note opens
+    /// without the Notebook overview panel; the toolbar button shows it.
     pub(super) fn show_notebook_if_annotated(&mut self, cx: &mut Context<Self>) {
-        let body = self.editor.read(cx).value().to_string();
-        let (_, items) = annotations::split(&body);
-        self.reader.show_panel = annotations::notes(&items).any(|n| n.kind != Kind::Summary);
+        self.reader.show_panel = false;
         cx.notify();
     }
 
@@ -890,15 +970,29 @@ impl NotasApp {
             ReaderSpacing::Airy => 1.9,
         };
 
+        let margin = !self.reader.show_panel;
+        let layout = self.reader.margin_layout.clone();
+        let text_style = {
+            let font = font.clone();
+            move |d: Div| {
+                d.font_family(font.clone())
+                    .text_size(px(settings.size))
+                    .line_height(relative(line_height))
+                    .text_color(fg)
+            }
+        };
+
+        // The article column. Paragraphs keep their natural spacing; the
+        // margin cards are laid over the space on its right (see below).
         let mut column = v_flex()
+            .relative()
             .w_full()
-            .max_w(px(width))
+            .max_w(px(if margin { width + MARGIN_GAP + MARGIN_WIDTH } else { width }))
             .mx_auto()
             .gap_3()
-            .font_family(font)
-            .text_size(px(settings.size))
-            .line_height(relative(line_height))
-            .text_color(fg);
+            .when(margin, |d| d.pr(px(MARGIN_GAP + MARGIN_WIDTH)))
+            // Measured first, so the paragraphs below can be placed relative to it.
+            .child(measure(layout.clone(), |l, b| update(&mut l.column_top, f32::from(b.top()))));
         column = column.child(self.render_summary(cx));
         for piece in &self.reader.pieces {
             column = match piece {
@@ -906,21 +1000,39 @@ impl NotasApp {
                     let Some(state) = self.reader.states.get(*ix) else { continue };
                     let link_tx = self.link_tx.clone();
                     let scroll = self.reader.scroll.clone();
+                    let block = *ix;
                     column.child(
-                        TextView::new(state)
-                            .on_link_click(move |url, _, _, cx| {
-                                if let Some(target) = url.strip_prefix("notas:") {
-                                    link_tx.lock().unwrap().send(target.to_string()).ok();
-                                } else {
-                                    cx.open_url(url);
-                                }
-                            })
-                            .on_reveal(move |line, window, _| {
-                                let view = scroll.bounds();
-                                let offset = scroll.offset();
-                                let delta = line.top() - view.top() - px(96.);
-                                scroll.set_offset(point(offset.x, (offset.y - delta).min(px(0.))));
-                                window.refresh();
+                        text_style(div().relative())
+                            .child(
+                                TextView::new(state)
+                                    .on_link_click(move |url, _, _, cx| {
+                                        if let Some(target) = url.strip_prefix("notas:") {
+                                            link_tx.lock().unwrap().send(target.to_string()).ok();
+                                        } else {
+                                            cx.open_url(url);
+                                        }
+                                    })
+                                    .on_reveal(move |line, window, _| {
+                                        let view = scroll.bounds();
+                                        let offset = scroll.offset();
+                                        let delta = line.top() - view.top() - px(96.);
+                                        scroll.set_offset(point(
+                                            offset.x,
+                                            (offset.y - delta).min(px(0.)),
+                                        ));
+                                        window.refresh();
+                                    }),
+                            )
+                            .when(margin, |d| {
+                                d.child(measure(layout.clone(), move |l, b| {
+                                    let top = f32::from(b.top()) - l.column_top;
+                                    let bottom = f32::from(b.bottom()) - l.column_top;
+                                    let slot = l.blocks.entry(block).or_insert((f32::NAN, f32::NAN));
+                                    let moved = !(slot.0 - top).abs().lt(&0.5)
+                                        || !(slot.1 - bottom).abs().lt(&0.5);
+                                    *slot = (top, bottom);
+                                    moved
+                                }))
                             }),
                     )
                 }
@@ -932,6 +1044,56 @@ impl NotasApp {
                         .border_color(theme.border),
                 ),
             };
+        }
+
+        // Margin cards: each at its paragraph's top, stacked below the one
+        // before when they would overlap, so paragraphs never stretch.
+        if margin {
+            let pinned = self.pinned_cards(cx);
+            let (anchors, rows_bottom) = {
+                let l = layout.borrow();
+                let mut anchors = Vec::new();
+                for (block, items) in pinned.iter().enumerate() {
+                    let Some(&(top, _)) = l.blocks.get(&block) else { continue };
+                    for &item in items {
+                        let height = l.cards.get(&item).copied().unwrap_or(MARGIN_CARD_GUESS);
+                        anchors.push((item, top, height));
+                    }
+                }
+                let bottom = l.blocks.values().map(|b| b.1).fold(0., f32::max);
+                (anchors, bottom)
+            };
+            let tops = stack_cards(
+                &anchors.iter().map(|&(_, top, h)| (top, h)).collect::<Vec<_>>(),
+                MARGIN_STACK_GAP,
+            );
+            let mut overlay = div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(px(MARGIN_WIDTH));
+            let mut cards_bottom = 0f32;
+            for (&(item, _, height), &top) in anchors.iter().zip(&tops) {
+                cards_bottom = cards_bottom.max(top + height);
+                overlay = overlay.child(
+                    div()
+                        .absolute()
+                        .top(px(top))
+                        .left_0()
+                        .right_0()
+                        .child(self.render_margin_card(item, cx))
+                        .child(measure(layout.clone(), move |l, b| {
+                            let slot = l.cards.entry(item).or_insert(f32::NAN);
+                            let height = f32::from(b.size.height);
+                            let moved = !(*slot - height).abs().lt(&0.5);
+                            *slot = height;
+                            moved
+                        })),
+                );
+            }
+            // Room below the last paragraph for cards that hang past it.
+            let overhang = (cards_bottom - rows_bottom).max(0.);
+            column = column.child(div().h(px(overhang))).child(overlay);
         }
 
         let article = div()
@@ -992,6 +1154,188 @@ impl NotasApp {
                     .then(|| self.render_selection_toolbar(self.reader.toolbar_at, cx)),
             )
             .into_any_element()
+    }
+
+    /// For each block, the annotations (by item index) whose passage starts
+    /// in it, in note order. Summaries are shown at the top, not pinned.
+    fn pinned_cards(&self, cx: &App) -> Vec<Vec<usize>> {
+        let body = self.editor.read(cx).value().to_string();
+        let (_, items) = annotations::split(&body);
+        let texts: Vec<_> = self
+            .reader
+            .states
+            .iter()
+            .map(|s| s.read(cx).rendered_text())
+            .collect();
+        let mut pinned = vec![Vec::new(); texts.len()];
+        for (ix, item) in items.iter().enumerate() {
+            let Item::Note(note) = item else { continue };
+            if note.kind == Kind::Summary {
+                continue;
+            }
+            if let Some(block) = texts
+                .iter()
+                .position(|text| annotations::starts_in(text.as_str(), &note.quote))
+            {
+                pinned[block].push(ix);
+            }
+        }
+        pinned
+    }
+
+    /// A compact card pinned in the margin beside its paragraph. Highlights
+    /// are a small chip; Claude's cards show the answer, clamped until clicked.
+    fn render_margin_card(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let body = self.editor.read(cx).value().to_string();
+        let (_, items) = annotations::split(&body);
+        let Some(Item::Note(note)) = items.get(ix) else {
+            return div().into_any_element();
+        };
+        let tint = accent(note);
+        let delete = super::modal::close_button("margin-delete")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.delete_annotation(ix, window, cx)
+            }));
+        let fade_in = |card: AnyElement| {
+            div().child(card).with_animation(
+                ("margin-in", ix),
+                Animation::new(CARD_IN).with_easing(ease_out_quint()),
+                |d, t| d.opacity(t).mt(px(6. * (1. - t))),
+            )
+        };
+
+        if note.kind == Kind::Highlight {
+            let (bg, fg) = super::modal::pill_colors(tint, theme.is_dark());
+            return fade_in(
+                h_flex()
+                    .id(("margin-card", ix))
+                    .gap_1()
+                    .pl_2()
+                    .pr_1()
+                    .py(px(2.))
+                    .rounded_full()
+                    .bg(bg)
+                    .text_color(fg)
+                    .text_xs()
+                    .cursor_pointer()
+                    .child(div().size(px(7.)).rounded_full().bg(tint))
+                    .child(div().flex_1().child("Highlight"))
+                    .child(delete.icon(IconName::X))
+                    .into_any_element(),
+            )
+            .into_any_element();
+        }
+
+        let key = (note.kind, note.quote.clone());
+        let expanded = self.reader.expanded.contains(&key);
+        let long = note.answer.chars().count() > MARGIN_CLAMP_CHARS;
+        let pending = self.open.as_ref().is_some_and(|o| {
+            self.reader.pending.contains(&Pending {
+                note: o.id.clone(),
+                kind: note.kind,
+                quote: note.quote.clone(),
+                question: note.question.clone(),
+            })
+        });
+        let retry = note.clone();
+        let answer: AnyElement = if pending {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    ShimmerText::new("Asking Claude…")
+                        .id(("margin-shimmer", ix))
+                        .highlight_color(tint),
+                )
+                .into_any_element()
+        } else if note.answer.is_empty() {
+            h_flex()
+                .gap_2()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(div().flex_1().child("No answer yet."))
+                .child(
+                    Button::new(("margin-retry", ix))
+                        .ghost()
+                        .xsmall()
+                        .rounded_full()
+                        .label("Ask Claude")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.retry_question(&retry, window, cx)
+                        })),
+                )
+                .into_any_element()
+        } else {
+            let text = TextView::markdown(("margin-answer", ix), note.answer.clone())
+                .selectable(true)
+                .text_xs();
+            div()
+                .child(if expanded || !long { text } else { text.max_lines(MARGIN_LINES) })
+                .with_animation(
+                    ("margin-answer-in", ix),
+                    Animation::new(Duration::from_millis(450)).with_easing(ease_out_quint()),
+                    |d, t| d.opacity(t),
+                )
+                .into_any_element()
+        };
+
+        let card = v_flex()
+            .id(("margin-card", ix))
+            .gap_1p5()
+            .p_3()
+            .rounded_xl()
+            .bg(tint.opacity(0.06))
+            .text_color(theme.foreground)
+            .when(long && !pending, |d| d.cursor_pointer())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.reader.expanded.remove(&key) {
+                    this.reader.expanded.insert(key.clone());
+                }
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(super::modal::pill(note.kind.label(), tint, theme.is_dark()))
+                    .child(div().flex_1())
+                    .child(delete),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .italic()
+                    .text_color(theme.muted_foreground)
+                    .line_clamp(1)
+                    .child(note.quote.clone()),
+            )
+            .when(!note.question.is_empty(), |d| {
+                d.child(div().text_xs().font_semibold().child(note.question.clone()))
+            })
+            .child(answer)
+            .when(long && !pending, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(tint)
+                        .child(if expanded { "Show less" } else { "Show more" }),
+                )
+            });
+
+        fade_in(ai_ring(
+            format!("margin-{ix}"),
+            theme.is_dark(),
+            px(12.),
+            self.surface(Surface::Editor, cx),
+            if pending { 0.9 } else { 0. },
+            if pending { 1. } else { 0.45 },
+            pending,
+            card,
+        ))
+        .into_any_element()
     }
 
     /// The summary at the top of the article: a glowing "Summarize" pill,
@@ -1892,7 +2236,7 @@ impl NotasApp {
 mod tests {
     // Not `use super::*`: through the app module's glob imports that would
     // bring in gpui's `test` attribute and shadow the standard one.
-    use super::{ai_glow, count_label, delayed, disjoint, mark_color, reader_colors};
+    use super::{ai_glow, count_label, delayed, disjoint, mark_color, reader_colors, stack_cards};
     use crate::annotations::{Annotation, Color, Kind};
     use crate::settings::ReaderTheme;
     use gpui_kit::component::text::RangeHighlight;
@@ -1965,5 +2309,14 @@ mod tests {
         assert_eq!(count_label(1, "question", "questions"), "1 question");
         assert_eq!(count_label(0, "highlight", "highlights"), "0 highlights");
         assert_eq!(count_label(2, "highlight", "highlights"), "2 highlights");
+    }
+
+    #[test]
+    fn margin_cards_sit_by_their_paragraph_and_stack_when_crowded() {
+        // Far apart: each at its paragraph.
+        assert_eq!(stack_cards(&[(0., 100.), (400., 80.)], 10.), vec![0., 400.]);
+        // A tall card pushes the next one down instead of overlapping it.
+        assert_eq!(stack_cards(&[(0., 300.), (120., 80.), (130., 50.)], 10.), vec![0., 310., 400.]);
+        assert!(stack_cards(&[], 10.).is_empty());
     }
 }

@@ -286,6 +286,30 @@ fn render_item(item: &Item) -> String {
     lines.join("\n")
 }
 
+/// The ranges of `quote` in `text`: the whole passage when it is all there,
+/// otherwise each of its lines that is. A selection that runs across two
+/// paragraphs, rendered separately, is painted piece by piece this way.
+pub fn quote_ranges(text: &str, quote: &str) -> Vec<Range<usize>> {
+    if let Some(range) = find_loose(text, quote) {
+        return vec![range];
+    }
+    quote
+        .lines()
+        .filter(|line| line.split_whitespace().count() > 0)
+        .filter_map(|line| find_loose(text, line))
+        .collect()
+}
+
+/// Whether the passage starts in `text`: the whole quote, or its first line.
+/// A card is pinned beside the paragraph its passage starts in.
+pub fn starts_in(text: &str, quote: &str) -> bool {
+    find_loose(text, quote).is_some()
+        || quote
+            .lines()
+            .find(|line| line.split_whitespace().count() > 0)
+            .is_some_and(|first| find_loose(text, first).is_some())
+}
+
 /// Finds `needle` in `haystack` treating every run of whitespace as equal,
 /// and returns the byte range in `haystack`. Selections copy line breaks and
 /// spacing differently from the rendered text, so an exact search would miss.
@@ -399,6 +423,19 @@ My own note about the article.\n";
         let (text, items) = split(body);
         assert_eq!(text, "## Annotations\nreal text\n\n");
         assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn passages_across_paragraphs_are_found_line_by_line() {
+        let first = "The end of the first paragraph.";
+        let second = "Start of the second one, and more.";
+        let quote = "first paragraph.\nStart of the second";
+        assert_eq!(quote_ranges(first, quote), vec![15..31]);
+        assert_eq!(quote_ranges(second, quote), vec![0..19]);
+        assert!(starts_in(first, quote));
+        assert!(!starts_in(second, quote));
+        assert_eq!(quote_ranges(first, "the end"), Vec::<Range<usize>>::new());
+        assert_eq!(quote_ranges(first, "The end"), vec![0..7]);
     }
 
     #[test]
