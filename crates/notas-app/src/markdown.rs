@@ -8,6 +8,8 @@
 //! - `<sub>`, `<sup>` → Unicode sub/superscripts, `<kbd>` → inline code
 //! - `<!-- comments -->` → removed
 //! - fence names the highlighter lacks (`zsh`, `shell`…) → known ones
+//! - prices (`$` before a digit) → `\$`, so "$425 … $328" on one line is not
+//!   read as a math formula that swallows the links between them
 //!
 //! Fenced code and inline code spans are never touched.
 
@@ -153,11 +155,33 @@ fn inline_transforms(line: &str) -> String {
             if ix % 2 == 1 {
                 part.to_string()
             } else {
-                rewrite_html_tags(&wiki_links(part))
+                escape_prices(&rewrite_html_tags(&wiki_links(part)))
             }
         })
         .collect::<Vec<_>>()
         .join("`")
+}
+
+/// Escapes a `$` that starts a price (`$425`, `$3.48M`). With math enabled,
+/// two prices on one line otherwise parse as an inline formula, and a link
+/// that starts inside it renders as raw Markdown. Math such as `$x^2$` (no
+/// digit after the dollar) and already escaped dollars are left alone.
+fn escape_prices(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let starts_price = c == '$'
+            && prev != Some('\\')
+            && prev != Some('$')
+            && chars.peek().is_some_and(char::is_ascii_digit);
+        if starts_price {
+            out.push('\\');
+        }
+        out.push(c);
+        prev = Some(c);
+    }
+    out
 }
 
 /// `[[Note Title]]` → `[Note Title](<notas:Note Title>)`.
@@ -332,6 +356,18 @@ mod tests {
         ] {
             assert!(registry.language(name).is_some(), "no grammar for {name}");
         }
+    }
+
+    #[test]
+    fn prices_are_not_math() {
+        assert_eq!(
+            preview_markdown("poured [$425 billion](https://x.com) in 2025, up from $328 billion\n"),
+            "poured [\\$425 billion](https://x.com) in 2025, up from \\$328 billion\n"
+        );
+        // Real math, escaped dollars, display math and code are untouched.
+        assert_eq!(preview_markdown("$x^2$ and \\$5\n"), "$x^2$ and \\$5\n");
+        assert_eq!(preview_markdown("$$1+1$$\n"), "$$1+1$$\n");
+        assert_eq!(preview_markdown("costs `$5` here\n"), "costs `$5` here\n");
     }
 
     #[test]
