@@ -20,6 +20,75 @@ pub struct Settings {
     /// Newer version found by the last check, shown as a hint until installed.
     #[serde(default)]
     pub available_version: Option<String>,
+    /// How notes look in the reading view.
+    #[serde(default)]
+    pub reader: ReaderSettings,
+}
+
+/// Reading view preferences: color theme, typeface, size, width and spacing.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ReaderSettings {
+    pub theme: ReaderTheme,
+    pub font: ReaderFont,
+    /// Body text size in points.
+    pub size: f32,
+    pub width: ReaderWidth,
+    pub spacing: ReaderSpacing,
+}
+
+impl Default for ReaderSettings {
+    fn default() -> Self {
+        Self {
+            theme: ReaderTheme::Auto,
+            font: ReaderFont::Serif,
+            size: 18.,
+            width: ReaderWidth::Medium,
+            spacing: ReaderSpacing::Normal,
+        }
+    }
+}
+
+impl ReaderSettings {
+    pub const MIN_SIZE: f32 = 13.;
+    pub const MAX_SIZE: f32 = 28.;
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderTheme {
+    /// The app's own editor colors.
+    #[default]
+    Auto,
+    Paper,
+    Sepia,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderFont {
+    #[default]
+    Serif,
+    Sans,
+    Mono,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderWidth {
+    Narrow,
+    #[default]
+    Medium,
+    Wide,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderSpacing {
+    Snug,
+    #[default]
+    Normal,
+    Airy,
 }
 
 fn default_true() -> bool {
@@ -33,6 +102,7 @@ impl Default for Settings {
             check_updates: true,
             last_update_check: 0,
             available_version: None,
+            reader: ReaderSettings::default(),
         }
     }
 }
@@ -70,6 +140,12 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert!(!settings.vim);
         assert!(settings.check_updates);
+        assert_eq!(settings.reader, ReaderSettings::default());
+        let settings: Settings =
+            serde_json::from_str(r#"{"reader": {"theme": "sepia", "size": 21}}"#).unwrap();
+        assert_eq!(settings.reader.theme, ReaderTheme::Sepia);
+        assert_eq!(settings.reader.size, 21.);
+        assert_eq!(settings.reader.font, ReaderFont::Serif);
         let settings: Settings = serde_json::from_str(r#"{"vim": true, "other": 1}"#).unwrap();
         assert!(settings.vim);
     }

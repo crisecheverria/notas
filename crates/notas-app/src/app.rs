@@ -21,6 +21,7 @@ use crate::vim::Vim;
 use crate::watcher::VaultWatcher;
 
 mod finder_ui;
+mod reader_ui;
 mod update_ui;
 mod vim_ui;
 use crate::{
@@ -128,6 +129,8 @@ pub struct NotasApp {
     /// Liquid Glass backdrop is active, so side panels draw translucent.
     glass: bool,
     editor: Entity<EditorState>,
+    /// The reading view: highlights, questions for Claude, article import.
+    reader: reader_ui::Reader,
 
     autosave: Option<Task<()>>,
     /// `[[Wiki link]]` targets clicked in the preview. The preview's click
@@ -156,8 +159,27 @@ impl NotasApp {
                 .placeholder("Start writing Markdown…")
         });
 
+        let reader = reader_ui::Reader::new(window, cx);
         let subscriptions =
             vec![
+                cx.subscribe_in(
+                    &reader.ask_input,
+                    window,
+                    |this, _, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) {
+                            this.submit_ask(window, cx);
+                        }
+                    },
+                ),
+                cx.subscribe_in(
+                    &reader.import_input,
+                    window,
+                    |this, _, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. }) {
+                            this.submit_import(window, cx);
+                        }
+                    },
+                ),
                 cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.on_body_changed(cx);
@@ -287,6 +309,7 @@ impl NotasApp {
             glass,
             _finder_keys: finder_keys,
             editor,
+            reader,
             autosave: None,
             link_tx: Arc::new(Mutex::new(link_tx)),
             _poll: poll,
@@ -369,6 +392,7 @@ impl NotasApp {
                     self.editor
                         .update(cx, |e, cx| e.set_value(note.body.clone(), window, cx));
                     self.preview = preview_markdown(&note.body).into();
+                    self.sync_reader(cx);
                     self.status = "Reloaded: the note was changed outside the app.".into();
                 }
                 if tags_changed {
@@ -434,12 +458,14 @@ impl NotasApp {
         self.dirty = false;
         self.autosave = None;
         self.vim.reset();
+        self.sync_reader(cx);
         cx.notify();
     }
 
     fn on_body_changed(&mut self, cx: &mut Context<Self>) {
         let body = self.editor.read(cx).value();
         self.preview = preview_markdown(&body).into();
+        self.sync_reader(cx);
         self.mark_dirty(cx);
     }
 
@@ -1349,6 +1375,25 @@ impl NotasApp {
                 "Preview (⌘E)",
                 ViewMode::Preview,
             ))
+            .when(self.mode == ViewMode::Preview, |d| {
+                d.child(div().w(px(1.)).h(px(16.)).mx_1().bg(theme.border))
+                    .child(
+                        Button::new("reader-settings")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ALargeSmall)
+                            .tooltip("Reading settings")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_reader_settings(cx))),
+                    )
+                    .child(
+                        Button::new("reader-notebook")
+                            .ghost()
+                            .small()
+                            .icon(IconName::PanelRight)
+                            .tooltip("Notebook: highlights and questions")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_notebook_panel(cx))),
+                    )
+            })
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(theme.border))
             .child(
                 Button::new("pin")
@@ -1469,13 +1514,16 @@ impl NotasApp {
             }))
             .child(Editor::new(&self.editor).appearance(false).h_full().on_paste(
                 move |item, window, cx| {
-                    this.update(cx, |this, cx| this.paste_attachments(item, window, cx))
+                    this.update(cx, |this, cx| {
+                        this.paste_article_link(item, window, cx)
+                            || this.paste_attachments(item, window, cx)
+                    })
                 },
             ));
 
         let body = match self.mode {
             ViewMode::Edit => editor.into_any_element(),
-            ViewMode::Preview => preview.into_any_element(),
+            ViewMode::Preview => self.render_reader(cx),
             ViewMode::Split => h_flex()
                 .size_full()
                 .child(div().flex_1().h_full().min_w_0().child(editor))
@@ -1718,6 +1766,7 @@ impl Render for NotasApp {
             .on_action(cx.listener(Self::on_toggle_pin))
             .on_action(cx.listener(Self::on_show_mcp))
             .on_action(cx.listener(Self::on_check_updates))
+            .on_action(cx.listener(Self::on_import_article))
             .on_action(cx.listener(Self::on_open_finder))
             .on_action(cx.listener(Self::on_toggle_vim))
             .on_action(cx.listener(Self::on_toggle_full_width))
@@ -1728,6 +1777,7 @@ impl Render for NotasApp {
             .child(self.render_status_bar(cx))
             .children(self.show_mcp.then(|| self.render_mcp_panel(cx)))
             .children(self.update_state.is_some().then(|| self.render_update_panel(cx)))
+            .children(self.import_open().then(|| self.render_import_panel(cx)))
             .children(self.finder.is_some().then(|| self.render_finder(cx)))
     }
 }

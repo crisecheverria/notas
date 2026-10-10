@@ -1,4 +1,7 @@
+mod annotations;
 mod app;
+mod article;
+mod claude;
 mod finder;
 mod glass;
 mod markdown;
@@ -26,6 +29,7 @@ actions!(
         TogglePin,
         ShowMcp,
         CheckForUpdates,
+        ImportArticle,
         OpenFinder,
         ToggleVim,
         ToggleFullWidth,
@@ -64,6 +68,7 @@ fn main() {
                     name: "Note".into(),
                     items: vec![
                         MenuItem::action("New Note", NewNote),
+                        MenuItem::action("Import Article from Link…", ImportArticle),
                         MenuItem::action("Save", SaveNote),
                         MenuItem::separator(),
                         MenuItem::action("Toggle Preview", TogglePreview),
@@ -124,6 +129,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-v", ToggleVim, None),
         KeyBinding::new("cmd-shift-d", ToggleFullWidth, None),
         KeyBinding::new("cmd-n", NewNote, None),
+        KeyBinding::new("cmd-shift-i", ImportArticle, None),
         KeyBinding::new("cmd-s", SaveNote, None),
         KeyBinding::new("cmd-e", TogglePreview, None),
         KeyBinding::new("cmd-\\", ToggleSplit, None),
