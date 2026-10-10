@@ -4,7 +4,7 @@ members = ["crates/notas-core", "crates/notas-mcp", "crates/notas-app"]
 
 [workspace.package]
 edition = "2024"
-version = "0.1.5"
+version = "0.1.6"
 license = "MIT"
 
 [workspace.dependencies]
