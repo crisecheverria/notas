@@ -19,6 +19,8 @@ const MODEL: &str = "haiku";
 const TIMEOUT: Duration = Duration::from_secs(120);
 /// Characters of surrounding text sent along with the passage.
 const CONTEXT_CHARS: usize = 1500;
+/// Characters of the note sent for a summary; long articles are cut here.
+const SUMMARY_CHARS: usize = 24_000;
 
 /// What Claude is asked about.
 pub struct Request<'a> {
@@ -60,10 +62,22 @@ pub fn find_cli() -> Option<PathBuf> {
 
 /// The prompt sent to Claude.
 pub fn prompt(request: &Request) -> String {
+    if request.kind == Kind::Summary {
+        let text: String = request.text.chars().take(SUMMARY_CHARS).collect();
+        return format!(
+            "You are helping someone read \"{title}\" in their notes app. Summarize it.\n\
+             Start with two or three sentences on what it argues and why it matters. Then a \
+             \"**Key claims**\" line followed by three to five short bullet points. Reply \
+             with the summary only, no preamble, in Markdown.\n\n\
+             <text>\n{text}\n</text>",
+            title = request.title.trim(),
+            text = text.trim(),
+        );
+    }
     let task = match request.kind {
         Kind::Explain => "Explain what the highlighted passage means, in the context of the text.".to_string(),
         Kind::Define => "Define the highlighted word or phrase as it is used here. Start with the definition itself.".to_string(),
-        Kind::Ask | Kind::Highlight => format!("Answer this question about the highlighted passage: {}", request.question.trim()),
+        Kind::Ask | Kind::Highlight | Kind::Summary => format!("Answer this question about the highlighted passage: {}", request.question.trim()),
     };
     format!(
         "You are helping someone read \"{title}\" in their notes app. {task}\n\
@@ -186,6 +200,11 @@ mod tests {
         assert!(ask.contains("a use-after-free in node:zlib"));
         assert!(prompt(&request(Kind::Explain, "")).contains("Explain what the highlighted passage means"));
         assert!(prompt(&request(Kind::Define, "")).contains("Define the highlighted word"));
+        let summary = prompt(&request(Kind::Summary, ""));
+        assert!(summary.contains("Summarize it."));
+        assert!(summary.contains("**Key claims**"));
+        assert!(summary.contains("<text>\nBugs fixed include"));
+        assert!(!summary.contains("<highlighted_passage>"));
     }
 
     #[test]
@@ -213,5 +232,22 @@ mod tests {
     fn asks_claude() {
         let answer = ask(&request(Kind::Define, "")).unwrap();
         assert!(answer.to_lowercase().contains("memory"), "{answer}");
+    }
+
+    /// Summarizes a real article: `cargo test -p notas -- --ignored summarizes_an_article`.
+    #[test]
+    #[ignore]
+    fn summarizes_an_article() {
+        let article = crate::article::fetch("https://simonwillison.net/2024/Dec/31/llms-in-2024/").unwrap();
+        let summary = ask(&Request {
+            kind: Kind::Summary,
+            title: &article.title,
+            quote: "",
+            question: "",
+            text: &article.markdown,
+        })
+        .unwrap();
+        println!("{summary}");
+        assert!(summary.contains("Key claims"), "{summary}");
     }
 }

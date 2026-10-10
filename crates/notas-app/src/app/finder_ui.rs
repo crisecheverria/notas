@@ -79,7 +79,7 @@ struct Row {
     action: Action,
 }
 
-pub(super) struct Finder {
+pub struct Finder {
     input: Entity<InputState>,
     selected: usize,
     rows: Vec<Row>,
@@ -113,7 +113,7 @@ impl NotasApp {
         cx: &mut Context<Self>,
     ) {
         self.save(cx);
-        self.show_mcp = false;
+        self.set_presence(super::modal::mcp, false, None, cx);
         let notes = self
             .vault
             .list_notes(&NoteFilter::default(), SortBy::Updated)
@@ -129,6 +129,8 @@ impl NotasApp {
                 this.update_finder(cx);
             }
         });
+        self.finder_leaving = None;
+        self.set_presence(super::modal::finder, true, None, cx);
         self.finder = Some(Finder {
             input: input.clone(),
             selected: 0,
@@ -144,7 +146,14 @@ impl NotasApp {
     }
 
     pub(super) fn close_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.finder = None;
+        // Keys stop going to it now; it stays on screen while it fades out.
+        self.finder_leaving = self.finder.take();
+        self.set_presence(
+            super::modal::finder,
+            false,
+            Some(|app| app.finder_leaving = None),
+            cx,
+        );
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
@@ -487,7 +496,8 @@ impl NotasApp {
 
     pub(super) fn render_finder(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let Some(finder) = &self.finder else {
+        let shown = self.finder.is_some();
+        let Some(finder) = self.finder.as_ref().or(self.finder_leaving.as_ref()) else {
             return div().into_any_element();
         };
         let highlight = HighlightStyle {
@@ -556,7 +566,7 @@ impl NotasApp {
             "↑↓ move · ⏎ open · ⇧⏎ move note · esc close"
         };
 
-        div()
+        super::modal::backdrop_motion("finder-motion", shown, div()
             .id("finder-backdrop")
             .absolute()
             .inset_0()
@@ -564,22 +574,17 @@ impl NotasApp {
             .items_start()
             .justify_center()
             .pt(px(90.))
-            .bg(gpui_kit::hsla(0., 0., 0., 0.4))
+            .bg(gpui_kit::hsla(0., 0., 0., 0.6))
             .on_click(cx.listener(|this, _, window, cx| this.close_finder(window, cx)))
             .child(
-                v_flex()
-                    .id("finder-card")
-                    .occlude()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .w(px(680.))
+                // Same card as every other popup, without the padding: the
+                // input and the list run edge to edge.
+                super::modal::card_motion("finder-card-motion", shown, self.modal_card("finder-card", 680., cx)
+                    .gap_0()
+                    .p_0()
                     .overflow_hidden()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
                     .child(
-                        div().p_3().border_b_1().border_color(theme.border).child(
+                        div().p_3().border_b_1().border_color(theme.border.opacity(0.5)).child(
                             Input::new(&finder.input)
                                 .appearance(false)
                                 .prefix(Icon::new(IconName::Search).small()),
@@ -618,12 +623,12 @@ impl NotasApp {
                             .px_4()
                             .py_1p5()
                             .border_t_1()
-                            .border_color(theme.border)
+                            .border_color(theme.border.opacity(0.5))
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(hint),
-                    ),
-            )
+                    ), 12.),
+            ))
             .into_any_element()
     }
 }

@@ -8,8 +8,11 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::shimmer::ShimmerText;
+use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui_kit::component::text::{RangeHighlight, SelectionFormat, TextViewState};
 
 use super::*;
@@ -22,6 +25,17 @@ use crate::{ImportArticle, article, claude};
 const HIGHLIGHT_TRIES: usize = 40;
 const HIGHLIGHT_RETRY: Duration = Duration::from_millis(50);
 const PANEL_WIDTH: f32 = 320.;
+/// Gap between the floating Notebook panel and the window edges.
+const PANEL_INSET: f32 = 12.;
+/// The Notebook panel springs open and closed like the sidebar: critically
+/// damped, a little quicker since it is smaller.
+const PANEL_SPRING: SpringConfig = SpringConfig::new(260., 32., 1.);
+/// New highlights fade in instead of snapping on.
+const HIGHLIGHT_FADE: Duration = Duration::from_millis(320);
+const FRAME: Duration = Duration::from_millis(16);
+/// Cards slide in, each a little after the one above it.
+const CARD_IN: Duration = Duration::from_millis(420);
+const CARD_STAGGER: f32 = 0.08;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Filter {
@@ -47,7 +61,6 @@ enum Piece {
 
 struct Selection {
     quote: String,
-    position: Point<Pixels>,
 }
 
 pub struct Reader {
@@ -61,12 +74,20 @@ pub struct Reader {
     pending: HashSet<Pending>,
     filter: Filter,
     show_panel: bool,
-    show_settings: bool,
+    pub(super) settings_popup: super::modal::Presence,
     settings: ReaderSettings,
+    /// The text size slider in the reading settings.
+    pub(super) size_slider: Entity<SliderState>,
     scroll: ScrollHandle,
     highlight_task: Option<Task<()>>,
-    /// The "Import article" dialog is open.
-    import_open: bool,
+    /// The newest passage and when it was marked, so its highlight fades in.
+    fresh: Option<(String, Instant)>,
+    /// The "Import article" dialog.
+    pub(super) import: super::modal::Presence,
+    /// The selection toolbar, and where it was last shown (it stays there
+    /// while it fades out).
+    pub(super) toolbar: super::modal::Presence,
+    toolbar_at: Point<Pixels>,
     importing: bool,
     import_error: Option<SharedString>,
     pub(super) import_input: Entity<InputState>,
@@ -83,12 +104,22 @@ impl Reader {
             ask_input: cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this passage…")),
             pending: HashSet::new(),
             filter: Filter::All,
-            show_panel: true,
-            show_settings: false,
+            show_panel: false,
+            settings_popup: Default::default(),
             settings: Settings::load().reader,
+            size_slider: cx.new(|_| {
+                SliderState::new()
+                    .min(ReaderSettings::MIN_SIZE)
+                    .max(ReaderSettings::MAX_SIZE)
+                    .step(1.)
+                    .default_value(Settings::load().reader.size)
+            }),
             scroll: ScrollHandle::new(),
             highlight_task: None,
-            import_open: false,
+            fresh: None,
+            import: Default::default(),
+            toolbar: Default::default(),
+            toolbar_at: Point::default(),
             importing: false,
             import_error: None,
             import_input: cx.new(|cx| {
@@ -98,26 +129,144 @@ impl Reader {
     }
 }
 
-fn mark_color(note: &Annotation) -> Hsla {
+/// Accent per kind of annotation, used for labels, quote bars and passages.
+fn accent(note: &Annotation) -> Hsla {
     match note.kind {
-        Kind::Highlight => solid_color(note.color).opacity(0.38),
-        _ => hsla(0.07, 0.9, 0.6, 0.22),
+        Kind::Highlight => solid_color(note.color),
+        Kind::Ask => hsla(0.60, 0.80, 0.64, 1.),
+        Kind::Explain => hsla(0.75, 0.70, 0.70, 1.),
+        Kind::Define => hsla(0.47, 0.62, 0.52, 1.),
+        Kind::Summary => hsla(0.83, 0.70, 0.70, 1.),
     }
 }
 
 fn solid_color(color: Color) -> Hsla {
     match color {
-        Color::Yellow => hsla(0.13, 0.95, 0.55, 1.),
-        Color::Green => hsla(0.36, 0.6, 0.48, 1.),
-        Color::Blue => hsla(0.58, 0.8, 0.6, 1.),
-        Color::Pink => hsla(0.93, 0.75, 0.66, 1.),
+        Color::Yellow => hsla(0.13, 0.95, 0.60, 1.),
+        Color::Green => hsla(0.36, 0.62, 0.55, 1.),
+        Color::Blue => hsla(0.58, 0.85, 0.66, 1.),
+        Color::Pink => hsla(0.93, 0.80, 0.70, 1.),
     }
 }
 
-fn kind_color(note: &Annotation) -> Hsla {
-    match note.kind {
-        Kind::Highlight => solid_color(note.color),
-        _ => hsla(0.07, 0.85, 0.58, 1.),
+/// A soft, light tint for a passage: pastel enough that the square edges of
+/// the painted lines don't read as blocks. `fade` runs 0 → 1 as it appears.
+fn mark_color(note: &Annotation, dark: bool, fade: f32) -> Hsla {
+    let base = accent(note);
+    let alpha = match (note.kind, dark) {
+        (Kind::Highlight, true) => 0.20,
+        (Kind::Highlight, false) => 0.30,
+        (_, true) => 0.14,
+        (_, false) => 0.20,
+    };
+    hsla(base.h, base.s * 0.85, if dark { 0.72 } else { base.l }, alpha * fade)
+}
+
+/// Eases `t` in after `delay` (both 0..1), for staggered entrances.
+fn delayed(delay: f32) -> impl Fn(f32) -> f32 {
+    let ease = ease_out_quint();
+    move |t| ease(((t - delay) / (1. - delay)).clamp(0., 1.))
+}
+
+/// The Apple Intelligence palette: orange, pink, purple, blue.
+const AI_COLORS: [(f32, f32, f32); 4] = [
+    (0.07, 0.95, 0.62),
+    (0.92, 0.85, 0.68),
+    (0.76, 0.78, 0.70),
+    (0.58, 0.92, 0.64),
+];
+/// One full turn of the glow while Claude is working.
+const GLOW_TURN: Duration = Duration::from_secs(4);
+const RING: f32 = 1.5;
+
+fn ai_color(ix: usize) -> Hsla {
+    let (h, s, l) = AI_COLORS[ix % AI_COLORS.len()];
+    hsla(h, s, l, 1.)
+}
+
+/// Light backgrounds show colored halos far more than dark ones, so the glow
+/// is scaled down there.
+const LIGHT_GLOW: f32 = 0.4;
+
+/// Four soft colored halos orbiting the element; `turn` is 0..1 around the circle.
+fn ai_glow(turn: f32, strength: f32, dark: bool) -> Vec<BoxShadow> {
+    let (strength, blur) = if dark { (strength, 18.) } else { (strength * LIGHT_GLOW, 12.) };
+    (0..AI_COLORS.len())
+        .map(|ix| {
+            let angle = (turn + ix as f32 / AI_COLORS.len() as f32) * std::f32::consts::TAU;
+            BoxShadow {
+                color: ai_color(ix).opacity(0.55 * strength),
+                offset: point(px(angle.cos() * 7.), px(angle.sin() * 4.)),
+                blur_radius: px(blur),
+                spread_radius: px(-3.),
+                inset: false,
+            }
+        })
+        .collect()
+}
+
+/// Wraps AI content in a glowing multicolor ring, like Apple Intelligence.
+/// Two crossing gradients make the four-color ring; with `animate` the ring
+/// and its glow rotate slowly (held still under reduce motion).
+#[allow(clippy::too_many_arguments)]
+fn ai_ring(
+    key: String,
+    dark: bool,
+    radius: Pixels,
+    inner_bg: Hsla,
+    glow: f32,
+    ring_opacity: f32,
+    animate: bool,
+    child: impl IntoElement,
+) -> AnyElement {
+    let ring_a = move |turn: f32| {
+        linear_gradient(
+            turn * 360.,
+            linear_color_stop(ai_color(0).opacity(ring_opacity), 0.),
+            linear_color_stop(ai_color(3).opacity(ring_opacity), 1.),
+        )
+    };
+    let ring_b = move |turn: f32| {
+        linear_gradient(
+            turn * 360. + 90.,
+            linear_color_stop(ai_color(1).opacity(ring_opacity), 0.),
+            linear_color_stop(ai_color(2).opacity(ring_opacity), 1.),
+        )
+    };
+    let overlay = div().absolute().inset_0().rounded(radius).opacity(0.7);
+    let overlay = if animate {
+        overlay
+            .with_animation(
+                ElementId::Name(format!("{key}-ring-b").into()),
+                Animation::new(GLOW_TURN).repeat_synced(),
+                move |d, t| d.bg(ring_b(t)),
+            )
+            .into_any_element()
+    } else {
+        overlay.bg(ring_b(0.)).into_any_element()
+    };
+    let outer = div()
+        .relative()
+        .rounded(radius)
+        .p(px(RING))
+        .child(overlay)
+        .child(
+            div()
+                .relative()
+                .rounded(radius - px(RING))
+                .bg(inner_bg)
+                .child(child),
+        );
+    if animate {
+        outer
+            .with_animation(
+                ElementId::Name(format!("{key}-ring-a").into()),
+                Animation::new(GLOW_TURN).repeat_synced(),
+                move |d, t| d.bg(ring_a(t)).shadow(ai_glow(t, glow, dark)),
+            )
+            .into_any_element()
+    } else {
+        outer.bg(ring_a(0.)).shadow(ai_glow(0.125, glow, dark)).into_any_element()
     }
 }
 
@@ -196,7 +345,8 @@ impl NotasApp {
     }
 
     /// Text is parsed in the background, so highlights are applied once each
-    /// piece's parse has landed.
+    /// piece's parse has landed. A fresh highlight is then faded in over a few
+    /// frames (skipped with reduce motion).
     fn schedule_highlights(&mut self, cx: &mut Context<Self>) {
         self.reader.highlight_task = Some(cx.spawn(async move |this, cx| {
             for _ in 0..HIGHLIGHT_TRIES {
@@ -206,6 +356,27 @@ impl NotasApp {
                 }
                 cx.background_executor().timer(HIGHLIGHT_RETRY).await;
             }
+            loop {
+                let fading = this
+                    .update(cx, |this, cx| {
+                        let fading = this
+                            .reader
+                            .fresh
+                            .as_ref()
+                            .is_some_and(|(_, at)| at.elapsed() < HIGHLIGHT_FADE)
+                            && !cx.reduce_motion();
+                        if !fading {
+                            this.reader.fresh = None;
+                        }
+                        this.apply_highlights(cx);
+                        fading
+                    })
+                    .unwrap_or(false);
+                if !fading {
+                    break;
+                }
+                cx.background_executor().timer(FRAME).await;
+            }
         }));
     }
 
@@ -214,8 +385,19 @@ impl NotasApp {
     fn apply_highlights(&mut self, cx: &mut Context<Self>) -> bool {
         let body = self.editor.read(cx).value().to_string();
         let (_, items) = annotations::split(&body);
+        let dark = cx.theme().is_dark();
+        let fresh = self.reader.fresh.as_ref().map(|(quote, at)| {
+            let t = (at.elapsed().as_secs_f32() / HIGHLIGHT_FADE.as_secs_f32()).min(1.);
+            (quote.clone(), ease_out_quint()(t))
+        });
         let marks: Vec<(String, Hsla)> = annotations::notes(&items)
-            .map(|note| (note.quote.clone(), mark_color(note)))
+            .map(|note| {
+                let fade = match &fresh {
+                    Some((quote, fade)) if *quote == note.quote => *fade,
+                    _ => 1.,
+                };
+                (note.quote.clone(), mark_color(note, dark, fade))
+            })
             .collect();
         let mut done = true;
         for (state, source) in self.reader.states.iter().zip(&self.reader.sources) {
@@ -267,14 +449,18 @@ impl NotasApp {
         self.reader.asking = false;
         self.reader.selection = quote.map(|quote| Selection {
             quote: quote.trim().to_string(),
-            position,
         });
-        cx.notify();
+        let show = self.reader.selection.is_some();
+        if show {
+            self.reader.toolbar_at = position;
+        }
+        self.set_presence(super::modal::toolbar, show, None, cx);
     }
 
     fn clear_reader_selection(&mut self, cx: &mut Context<Self>) {
         self.reader.selection = None;
         self.reader.asking = false;
+        self.set_presence(super::modal::toolbar, false, None, cx);
         for state in &self.reader.states {
             state.update(cx, |s, cx| s.clear_selection(cx));
         }
@@ -302,6 +488,8 @@ impl NotasApp {
 
     fn highlight_selection(&mut self, color: Color, window: &mut Window, cx: &mut Context<Self>) {
         let Some(selection) = self.reader.selection.take() else { return };
+        self.reader.show_panel = true;
+        self.reader.fresh = Some((selection.quote.clone(), Instant::now()));
         self.edit_annotations(window, cx, |items| {
             items.push(Item::Note(Annotation::highlight(&selection.quote, color)));
         });
@@ -326,6 +514,7 @@ impl NotasApp {
         };
         self.reader.pending.insert(pending.clone());
         self.reader.show_panel = true;
+        self.reader.fresh = Some((note.quote.clone(), Instant::now()));
         self.edit_annotations(window, cx, |items| items.push(Item::Note(note)));
         self.clear_reader_selection(cx);
         self.reader
@@ -418,6 +607,32 @@ impl NotasApp {
         cx.notify();
     }
 
+    /// Asks Claude for a summary of the whole note, replacing any earlier one.
+    fn summarize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let pending = Pending {
+            note: open.id.clone(),
+            kind: Kind::Summary,
+            quote: String::new(),
+            question: String::new(),
+        };
+        if self.reader.pending.contains(&pending) {
+            return;
+        }
+        self.reader.pending.insert(pending.clone());
+        self.edit_annotations(window, cx, |items| {
+            items.retain(|item| !matches!(item, Item::Note(n) if n.kind == Kind::Summary));
+            items.insert(0, Item::Note(Annotation::question(Kind::Summary, "", "")));
+        });
+        self.run_question(pending, window, cx);
+    }
+
+    fn remove_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_annotations(window, cx, |items| {
+            items.retain(|item| !matches!(item, Item::Note(n) if n.kind == Kind::Summary));
+        });
+    }
+
     fn retry_question(&mut self, note: &Annotation, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else { return };
         let pending = Pending {
@@ -447,9 +662,50 @@ impl NotasApp {
         cx.notify();
     }
 
+    /// The size slider moved: resize the text live, and save once released.
+    pub(super) fn on_size_slider(&mut self, event: &SliderEvent, cx: &mut Context<Self>) {
+        let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
+        let SliderValue::Single(size) = *value else { return };
+        let settings = ReaderSettings { size: size.round(), ..self.reader.settings };
+        if matches!(event, SliderEvent::Release(_)) {
+            self.set_reader_settings(settings, cx);
+        } else {
+            self.reader.settings = settings;
+            cx.notify();
+        }
+    }
+
+    /// The A− / A+ buttons: one point at a time, keeping the slider in step.
+    fn nudge_size(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let size = (self.reader.settings.size + delta)
+            .clamp(ReaderSettings::MIN_SIZE, ReaderSettings::MAX_SIZE);
+        self.reader
+            .size_slider
+            .update(cx, |s, cx| s.set_value(size, window, cx));
+        self.set_reader_settings(ReaderSettings { size, ..self.reader.settings }, cx);
+    }
+
     pub(super) fn toggle_reader_settings(&mut self, cx: &mut Context<Self>) {
-        self.reader.show_settings = !self.reader.show_settings;
+        let show = !self.reader.settings_popup.shown();
+        self.set_presence(super::modal::reader_settings, show, None, cx);
         cx.notify();
+    }
+
+    /// Shows the Notebook panel when the note has highlights or questions,
+    /// and hides it otherwise. Called when a note is opened.
+    pub(super) fn show_notebook_if_annotated(&mut self, cx: &mut Context<Self>) {
+        let body = self.editor.read(cx).value().to_string();
+        let (_, items) = annotations::split(&body);
+        self.reader.show_panel = annotations::notes(&items).any(|n| n.kind != Kind::Summary);
+        cx.notify();
+    }
+
+    pub(super) fn reader_settings_open(&self) -> bool {
+        self.reader.settings_popup.shown()
+    }
+
+    pub(super) fn notebook_open(&self) -> bool {
+        self.reader.show_panel
     }
 
     pub(super) fn toggle_notebook_panel(&mut self, cx: &mut Context<Self>) {
@@ -465,8 +721,8 @@ impl NotasApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reader.import_open = true;
         self.reader.import_error = None;
+        self.set_presence(super::modal::import, true, None, cx);
         self.reader
             .import_input
             .update(cx, |s, cx| s.focus(window, cx));
@@ -584,7 +840,7 @@ impl NotasApp {
             }
         }
         self.mode = ViewMode::Preview;
-        self.reader.import_open = false;
+        self.set_presence(super::modal::import, false, None, cx);
         self.reader
             .import_input
             .update(cx, |s, cx| s.set_value("", window, cx));
@@ -594,13 +850,12 @@ impl NotasApp {
 
     fn close_import(&mut self, cx: &mut Context<Self>) {
         if !self.reader.importing {
-            self.reader.import_open = false;
-            cx.notify();
+            self.set_presence(super::modal::import, false, None, cx);
         }
     }
 
     pub(super) fn import_open(&self) -> bool {
-        self.reader.import_open
+        self.reader.import.mounted()
     }
 
     // ---- rendering ---------------------------------------------------------
@@ -639,6 +894,7 @@ impl NotasApp {
             .text_size(px(settings.size))
             .line_height(relative(line_height))
             .text_color(fg);
+        column = column.child(self.render_summary(cx));
         for piece in &self.reader.pieces {
             column = match piece {
                 Piece::Text(ix) => {
@@ -688,7 +944,7 @@ impl NotasApp {
                     if this.reader.selection.is_some() {
                         this.reader.selection = None;
                         this.reader.asking = false;
-                        cx.notify();
+                        this.set_presence(super::modal::toolbar, false, None, cx);
                     }
                 }),
             )
@@ -701,49 +957,208 @@ impl NotasApp {
             )
             .child(column);
 
+        let panel = div()
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .child(self.render_notebook_panel(cx))
+            .with_spring(
+                "notebook-panel",
+                SpringAnimation::new(PANEL_SPRING).to(AnimationPhase::from(self.reader.show_panel)),
+                |d, phase| {
+                    let open = phase.0.clamp(0., 1.);
+                    d.w(px((PANEL_WIDTH + PANEL_INSET) * open)).opacity(open)
+                },
+            );
+
         h_flex()
             .relative()
             .size_full()
             .bg(bg)
             .child(article)
-            .when(self.reader.show_panel, |d| {
-                d.child(self.render_notebook_panel(cx))
-            })
-            .when(self.reader.show_settings, |d| {
+            .child(panel)
+            .when(self.reader.settings_popup.mounted(), |d| {
                 d.child(self.render_reader_settings(cx))
             })
             .children(
                 self.reader
-                    .selection
-                    .as_ref()
-                    .map(|s| self.render_selection_toolbar(s.position, cx)),
+                    .toolbar
+                    .mounted()
+                    .then(|| self.render_selection_toolbar(self.reader.toolbar_at, cx)),
             )
             .into_any_element()
     }
 
+    /// The summary at the top of the article: a glowing "Summarize" pill,
+    /// a turning glow while Claude reads, then the summary in a quiet ring.
+    fn render_summary(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let body = self.editor.read(cx).value().to_string();
+        let (_, items) = annotations::split(&body);
+        let summary = annotations::summary(&items).cloned();
+        let pending = self.open.as_ref().is_some_and(|o| {
+            self.reader.pending.contains(&Pending {
+                note: o.id.clone(),
+                kind: Kind::Summary,
+                quote: String::new(),
+                question: String::new(),
+            })
+        });
+        let card_bg = self.surface(Surface::List, cx);
+        let ui_font = theme.font_family.clone();
+        let tint = hsla(0.83, 0.70, 0.70, 1.);
+
+        let header = |label: &'static str| {
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(Icon::new(IconName::Sparkles).small().text_color(tint))
+                .child(div().text_sm().font_semibold().child(label))
+        };
+
+        let content: AnyElement = match (&summary, pending) {
+            (_, true) => ai_ring(
+                "summary-pending".into(),
+                cx.theme().is_dark(),
+                px(14.),
+                card_bg,
+                0.9,
+                1.,
+                true,
+                v_flex()
+                    .gap_2()
+                    .p_4()
+                    .child(header("Summary"))
+                    .child(
+                        div().text_sm().text_color(theme.muted_foreground).child(
+                            ShimmerText::new("Reading the whole article…")
+                                .id("summary-shimmer")
+                                .highlight_color(tint),
+                        ),
+                    ),
+            ),
+            (Some(summary), false) if !summary.answer.is_empty() => ai_ring(
+                "summary".into(),
+                cx.theme().is_dark(),
+                px(14.),
+                card_bg,
+                0.,
+                0.45,
+                false,
+                v_flex()
+                    .gap_2()
+                    .p_4()
+                    .child(
+                        h_flex()
+                            .child(div().flex_1().child(header("Summary")))
+                            .child(
+                                Button::new("summary-refresh")
+                                    .ghost()
+                                    .xsmall()
+                                    .rounded_full()
+                                    .icon(IconName::RefreshCw)
+                                    .tooltip("Summarize again")
+                                    .on_click(cx.listener(|this, _, window, cx| this.summarize(window, cx))),
+                            )
+                            .child(
+                                Button::new("summary-remove")
+                                    .ghost()
+                                    .xsmall()
+                                    .rounded_full()
+                                    .icon(IconName::X)
+                                    .tooltip("Remove summary")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.remove_summary(window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .child(
+                                TextView::markdown("summary-text", summary.answer.clone())
+                                    .selectable(true)
+                                    .text_sm(),
+                            )
+                            .with_animation(
+                                "summary-in",
+                                Animation::new(Duration::from_millis(450)).with_easing(ease_out_quint()),
+                                |d, t| d.opacity(t),
+                            ),
+                    ),
+            ),
+            _ => h_flex()
+                .gap_3()
+                .items_center()
+                .child(ai_ring(
+                    "summarize-button".into(),
+                    cx.theme().is_dark(),
+                    px(999.),
+                    card_bg,
+                    // A soft halo: it invites a click without shining.
+                    0.2,
+                    0.85,
+                    false,
+                    div()
+                        .id("summarize")
+                        .px_4()
+                        .py_1p5()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(tint.opacity(0.08)))
+                        .rounded_full()
+                        .child(header("Summarize"))
+                        .on_click(cx.listener(|this, _, window, cx| this.summarize(window, cx))),
+                ))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("A quick summary and the key claims, by Claude."),
+                )
+                .into_any_element(),
+        };
+        // The card uses the interface font, not the reading typeface.
+        div()
+            .pb_4()
+            .font_family(ui_font)
+            .text_color(theme.foreground)
+            .line_height(relative(1.5))
+            .child(content)
+            .into_any_element()
+    }
+
     fn render_selection_toolbar(&self, position: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+        let card_bg = self.surface(Surface::List, cx);
         let theme = cx.theme();
         let mut bar = h_flex()
             .id("selection-toolbar")
             .occlude()
+            .items_center()
             .gap_1()
-            .p_1()
-            .rounded_lg()
+            .py_1()
+            .px_2()
+            .rounded_full()
             .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
+            .border_color(theme.border.opacity(0.5))
+            .bg(card_bg)
+            .text_color(theme.foreground)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if self.reader.asking {
             bar = bar
-                .child(div().w(px(300.)).child(Input::new(&self.reader.ask_input).small()))
+                .child(Icon::new(IconName::Sparkles).small().text_color(ai_color(2)))
+                .child(
+                    div()
+                        .w(px(300.))
+                        .child(Input::new(&self.reader.ask_input).appearance(false).small()),
+                )
                 .child(
                     Button::new("ask-send")
-                        .primary()
+                        .ghost()
                         .small()
-                        .label("Ask")
+                        .rounded_full()
+                        .icon(IconName::ArrowUp)
+                        .tooltip("Ask Claude (Enter)")
                         .on_click(cx.listener(|this, _, window, cx| this.submit_ask(window, cx))),
                 );
         } else {
@@ -751,24 +1166,35 @@ impl NotasApp {
                 bar = bar.child(
                     div()
                         .id(("highlight-color", ix))
-                        .size(px(16.))
-                        .mx(px(3.))
+                        .size(px(18.))
+                        .mx(px(2.))
                         .rounded_full()
+                        .border_2()
+                        .border_color(card_bg)
                         .bg(solid_color(color))
                         .cursor_pointer()
+                        .hover(|d| d.border_color(solid_color(color).opacity(0.5)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.highlight_selection(color, window, cx)
                         })),
                 );
             }
+            let action = |id: &'static str, icon: IconName, label: &'static str, tint: Hsla| {
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .rounded_full()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(Icon::new(icon).small().text_color(tint))
+                            .child(label),
+                    )
+            };
             bar = bar
-                .child(div().w(px(1.)).h(px(16.)).mx_1().bg(theme.border))
+                .child(div().w(px(1.)).h(px(16.)).mx_1().rounded_full().bg(theme.border))
                 .child(
-                    Button::new("sel-ask")
-                        .ghost()
-                        .small()
-                        .icon(IconName::MessageSquare)
-                        .label("Ask")
+                    action("sel-ask", IconName::MessageSquare, "Ask", hsla(0.60, 0.80, 0.64, 1.))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.reader.asking = true;
                             this.reader
@@ -778,21 +1204,13 @@ impl NotasApp {
                         })),
                 )
                 .child(
-                    Button::new("sel-explain")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Sparkles)
-                        .label("Explain")
+                    action("sel-explain", IconName::Sparkles, "Explain", hsla(0.75, 0.70, 0.70, 1.))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.ask_selection(Kind::Explain, String::new(), window, cx)
                         })),
                 )
                 .child(
-                    Button::new("sel-define")
-                        .ghost()
-                        .small()
-                        .icon(IconName::BookA)
-                        .label("Define")
+                    action("sel-define", IconName::BookA, "Define", hsla(0.47, 0.62, 0.52, 1.))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.ask_selection(Kind::Define, String::new(), window, cx)
                         })),
@@ -801,6 +1219,7 @@ impl NotasApp {
                     Button::new("sel-copy")
                         .ghost()
                         .small()
+                        .rounded_full()
                         .icon(IconName::Copy)
                         .tooltip("Copy")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -813,6 +1232,28 @@ impl NotasApp {
                         })),
                 );
         }
+        // While asking, the whole pill glows like Apple Intelligence.
+        let popover = card_bg;
+        let bar: AnyElement = if self.reader.asking {
+            ai_ring(
+                "ask-box".into(),
+                cx.theme().is_dark(),
+                px(999.),
+                popover,
+                1.,
+                1.,
+                true,
+                bar.border_0().shadow_none(),
+            )
+        } else {
+            bar.into_any_element()
+        };
+        // Springs up into place and fades in; sinks and fades out on close.
+        let bar = div().child(bar).with_spring(
+            "toolbar-motion",
+            super::modal::popup_spring(self.reader.toolbar.shown()),
+            |d, phase| d.opacity(phase.0.clamp(0., 1.)).mt(px(6. * (1. - phase.0))),
+        );
         deferred(
             anchored()
                 .position(position + point(px(-8.), px(14.)))
@@ -827,21 +1268,58 @@ impl NotasApp {
         let body = self.editor.read(cx).value().to_string();
         let (_, items) = annotations::split(&body);
         let questions = annotations::notes(&items)
-            .filter(|n| n.kind != Kind::Highlight)
+            .filter(|n| !matches!(n.kind, Kind::Highlight | Kind::Summary))
             .count();
-        let highlights = annotations::notes(&items).count() - questions;
+        let highlights = annotations::notes(&items)
+            .filter(|n| n.kind == Kind::Highlight)
+            .count();
         let note_id = self.open.as_ref().map(|o| o.id.clone()).unwrap_or_default();
 
-        let filter_button = |id: &'static str, label: String, filter: Filter, cx: &mut Context<Self>| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .label(label)
-                .selected(self.reader.filter == filter)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.reader.filter = filter;
-                    cx.notify();
-                }))
+        // A pill segmented control.
+        let mut tabs = h_flex()
+            .p(px(3.))
+            .gap(px(2.))
+            .rounded_full()
+            .bg(theme.muted.opacity(0.6));
+        for (ix, (filter, label)) in [
+            (Filter::All, "All"),
+            (Filter::Questions, "Questions"),
+            (Filter::Highlights, "Highlights"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = self.reader.filter == filter;
+            tabs = tabs.child(
+                div()
+                    .id(("notebook-filter", ix))
+                    .flex_1()
+                    .py_1()
+                    .text_center()
+                    .text_xs()
+                    .rounded_full()
+                    .cursor_pointer()
+                    .when(selected, |d| {
+                        d.bg(theme.background)
+                            .text_color(theme.foreground)
+                            .font_semibold()
+                            .shadow_sm()
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(theme.muted_foreground)
+                            .hover(|d| d.text_color(theme.foreground))
+                    })
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reader.filter = filter;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        let dark = theme.is_dark();
+        let count_pill = |count: usize, label: &'static str, tint: Hsla| {
+            super::modal::pill(format!("{count} {label}"), tint, dark).font_weight(FontWeight::NORMAL)
         };
 
         let mut cards = v_flex().gap_3();
@@ -849,6 +1327,7 @@ impl NotasApp {
         for (ix, item) in items.iter().enumerate() {
             let Item::Note(note) = item else { continue };
             let visible = match self.reader.filter {
+                _ if note.kind == Kind::Summary => false,
                 Filter::All => true,
                 Filter::Questions => note.kind != Kind::Highlight,
                 Filter::Highlights => note.kind == Kind::Highlight,
@@ -856,85 +1335,110 @@ impl NotasApp {
             if !visible {
                 continue;
             }
-            shown += 1;
             let pending = self.reader.pending.contains(&Pending {
                 note: note_id.clone(),
                 kind: note.kind,
                 quote: note.quote.clone(),
                 question: note.question.clone(),
             });
-            cards = cards.child(self.render_card(ix, note, pending, &theme, cx));
+            let delay = (shown as f32 * CARD_STAGGER).min(0.5);
+            shown += 1;
+            let card = self.render_card(ix, note, pending, &theme, cx);
+            let card: AnyElement = if note.kind == Kind::Highlight {
+                card.into_any_element()
+            } else {
+                // Claude's cards wear the AI ring: glowing and turning while it
+                // thinks, a quiet ring once answered.
+                ai_ring(
+                    format!("card-{ix}"),
+                    cx.theme().is_dark(),
+                    px(12.),
+                    self.surface(Surface::List, cx),
+                    if pending { 0.9 } else { 0. },
+                    if pending { 1. } else { 0.45 },
+                    pending,
+                    card,
+                )
+            };
+            cards = cards.child(
+                div().child(card).with_animation(
+                    ("card-in", ix),
+                    Animation::new(CARD_IN).with_easing(delayed(delay)),
+                    |d, t| d.opacity(t).mt(px(10. * (1. - t))),
+                ),
+            );
         }
         if shown == 0 {
             cards = cards.child(
-                div()
-                    .py_8()
+                v_flex()
+                    .items_center()
+                    .gap_2()
+                    .py_10()
+                    .px_4()
                     .text_sm()
                     .text_center()
                     .text_color(theme.muted_foreground)
-                    .child("Select text in the note to highlight it or ask Claude about it."),
+                    .child(
+                        Icon::new(IconName::Highlighter)
+                            .size(px(22.))
+                            .text_color(solid_color(Color::Yellow)),
+                    )
+                    .child("Select text to highlight it, or ask Claude to explain it."),
             );
         }
 
-        v_flex()
-            .w(px(PANEL_WIDTH))
-            .flex_none()
-            .h_full()
-            .border_l_1()
-            .border_color(theme.border)
-            .bg(self.surface(Surface::List, cx))
-            .text_color(theme.foreground)
-            .child(
-                h_flex()
-                    .px_4()
-                    .pt_3()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .child(div().text_sm().font_semibold().child("Notebook"))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                format!("{questions} questions · {highlights} highlights"),
-                            )),
-                    )
-                    .child(
-                        Button::new("panel-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .tooltip("Hide notebook")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_notebook_panel(cx))),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_2()
-                    .gap_1()
-                    .child(filter_button("filter-all", "All".into(), Filter::All, cx))
-                    .child(filter_button(
-                        "filter-questions",
-                        "Questions".into(),
-                        Filter::Questions,
-                        cx,
-                    ))
-                    .child(filter_button(
-                        "filter-highlights",
-                        "Highlights".into(),
-                        Filter::Highlights,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .id("notebook-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px_3()
-                    .pb_4()
-                    .child(cards),
-            )
+        // A floating rounded panel, inset from the window edges.
+        div().h_full().pr(px(PANEL_INSET)).py(px(PANEL_INSET)).child(
+            v_flex()
+                .w(px(PANEL_WIDTH))
+                .h_full()
+                .rounded_xl()
+                .border_1()
+                .border_color(theme.border.opacity(0.5))
+                .bg(self.surface(Surface::List, cx))
+                .text_color(theme.foreground)
+                .shadow_lg()
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .px_4()
+                        .pt_4()
+                        .gap_2()
+                        .items_start()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_2()
+                                .child(div().text_base().font_semibold().child("Notebook"))
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .child(count_pill(questions, "questions", hsla(0.75, 0.70, 0.70, 1.)))
+                                        .child(count_pill(highlights, "highlights", solid_color(Color::Yellow))),
+                                ),
+                        )
+                        .child(
+                            Button::new("panel-close")
+                                .ghost()
+                                .xsmall()
+                                .rounded_full()
+                                .icon(IconName::X)
+                                .tooltip("Hide notebook")
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_notebook_panel(cx))),
+                        ),
+                )
+                .child(div().px_4().py_3().child(tabs))
+                .child(
+                    div()
+                        .id("notebook-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px_3()
+                        .pb_4()
+                        .child(cards),
+                ),
+        )
     }
 
     fn render_card(
@@ -944,64 +1448,84 @@ impl NotasApp {
         pending: bool,
         theme: &gpui_kit::component::Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let color = kind_color(note);
+    ) -> Stateful<Div> {
+        let tint = accent(note);
         let quote = note.quote.clone();
         let retry = note.clone();
-        let answer: AnyElement = if note.kind == Kind::Highlight {
-            div().into_any_element()
+        let answer: Option<AnyElement> = if note.kind == Kind::Highlight {
+            None
         } else if pending {
-            h_flex()
-                .gap_2()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(IconName::LoaderCircle).small())
-                .child("Asking Claude…")
-                .into_any_element()
+            Some(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(
+                        ShimmerText::new("Asking Claude…")
+                            .id(("card-shimmer", ix))
+                            .highlight_color(tint),
+                    )
+                    .into_any_element(),
+            )
         } else if note.answer.is_empty() {
-            h_flex()
-                .gap_2()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(div().flex_1().child("No answer yet."))
-                .child(
-                    Button::new(("card-retry", ix))
-                        .ghost()
-                        .xsmall()
-                        .label("Ask Claude")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.retry_question(&retry, window, cx)
-                        })),
-                )
-                .into_any_element()
+            Some(
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(div().flex_1().child("No answer yet."))
+                    .child(
+                        Button::new(("card-retry", ix))
+                            .ghost()
+                            .xsmall()
+                            .rounded_full()
+                            .label("Ask Claude")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.retry_question(&retry, window, cx)
+                            })),
+                    )
+                    .into_any_element(),
+            )
         } else {
-            TextView::markdown(("card-answer", ix), note.answer.clone())
-                .selectable(true)
-                .text_sm()
-                .into_any_element()
+            // A freshly arrived answer fades in.
+            Some(
+                div()
+                    .child(
+                        TextView::markdown(("card-answer", ix), note.answer.clone())
+                            .selectable(true)
+                            .text_sm(),
+                    )
+                    .with_animation(
+                        ("card-answer-in", ix),
+                        Animation::new(Duration::from_millis(450)).with_easing(ease_out_quint()),
+                        |d, t| d.opacity(t),
+                    )
+                    .into_any_element(),
+            )
         };
 
+        let ai = note.kind != Kind::Highlight;
         v_flex()
             .id(("card", ix))
             .gap_2()
             .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
+            .rounded_xl()
+            .when(!ai, |d| d.border_1().border_color(tint.opacity(0.18)))
+            .bg(tint.opacity(0.06))
             .cursor_pointer()
+            .hover(|d| d.bg(tint.opacity(0.10)).border_color(tint.opacity(0.35)))
             .on_click(cx.listener(move |this, _, _, cx| this.reveal_quote(&quote, cx)))
             .child(
                 h_flex()
                     .gap_2()
-                    .text_xs()
-                    .child(div().size(px(8.)).rounded_full().bg(color))
-                    .child(div().flex_1().font_semibold().child(note.kind.label()))
+                    .items_center()
+                    .child(super::modal::pill(note.kind.label(), tint, theme.is_dark()))
+                    .child(div().flex_1())
                     .child(
                         Button::new(("card-delete", ix))
                             .ghost()
                             .xsmall()
+                            .rounded_full()
                             .icon(IconName::X)
                             .tooltip("Remove")
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1011,50 +1535,117 @@ impl NotasApp {
                     ),
             )
             .child(
-                div()
-                    .pl_2()
-                    .border_l_2()
-                    .border_color(color)
-                    .max_h(px(84.))
-                    .overflow_hidden()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(note.quote.clone()),
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(div().w(px(3.)).h_full().min_h(px(16.)).rounded_full().bg(tint))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_sm()
+                            .italic()
+                            .text_color(theme.muted_foreground)
+                            .line_clamp(3)
+                            .child(note.quote.clone()),
+                    ),
             )
             .when(!note.question.is_empty(), |d| {
                 d.child(div().text_sm().font_semibold().child(note.question.clone()))
             })
-            .child(answer)
+            .children(answer)
     }
 
     fn render_reader_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let current = self.reader.settings;
+        let accent = super::modal::TINT_BLUE;
+        let dark = theme.is_dark();
+        let auto = (self.surface(Surface::Editor, cx), theme.foreground);
 
-        fn row(label: &'static str, theme: &gpui_kit::component::Theme) -> Div {
-            h_flex().gap_2().child(
-                div()
-                    .w(px(64.))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(label),
-            )
-        }
-        let option = |id: (&'static str, usize),
-                      label: &'static str,
-                      selected: bool,
-                      update: ReaderSettings,
-                      cx: &mut Context<Self>| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .label(label)
-                .selected(selected)
+        let label = |text: &'static str| {
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        // A preview tile: the choice drawn the way it will look.
+        let tile = |id: (&'static str, usize),
+                    name: &'static str,
+                    preview: Div,
+                    selected: bool,
+                    update: ReaderSettings,
+                    cx: &mut Context<Self>| {
+            v_flex()
+                .id(id)
+                .flex_1()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .child(
+                    preview
+                        .w_full()
+                        .h(px(44.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_lg()
+                        .when(selected, |d| d.border_2().border_color(accent))
+                        .when(!selected, |d| {
+                            d.border_1()
+                                .border_color(theme.border.opacity(0.6))
+                                .hover(|d| d.border_color(accent.opacity(0.5)))
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .when(selected, |d| d.text_color(theme.foreground).font_semibold())
+                        .when(!selected, |d| d.text_color(theme.muted_foreground))
+                        .child(name),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| this.set_reader_settings(update, cx)))
         };
+        // A pill segmented control, like the Notebook filter.
+        let segmented = |id: &'static str,
+                         options: Vec<(&'static str, bool, ReaderSettings)>,
+                         cx: &mut Context<Self>| {
+            let mut row = h_flex()
+                .p(px(3.))
+                .gap(px(2.))
+                .rounded_full()
+                .bg(theme.muted.opacity(0.6));
+            for (ix, (name, selected, update)) in options.into_iter().enumerate() {
+                row = row.child(
+                    div()
+                        .id((id, ix))
+                        .flex_1()
+                        .py_1()
+                        .text_center()
+                        .text_xs()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .when(selected, |d| {
+                            d.bg(theme.background)
+                                .text_color(theme.foreground)
+                                .font_semibold()
+                                .shadow_sm()
+                        })
+                        .when(!selected, |d| {
+                            d.text_color(theme.muted_foreground)
+                                .hover(|d| d.text_color(theme.foreground))
+                        })
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_reader_settings(update, cx)
+                        })),
+                );
+            }
+            row
+        };
 
-        let mut themes = row("Theme", &theme);
-        for (i, (value, label)) in [
+        let mut themes = h_flex().gap_2();
+        for (ix, (value, name)) in [
             (ReaderTheme::Auto, "Auto"),
             (ReaderTheme::Paper, "Paper"),
             (ReaderTheme::Sepia, "Sepia"),
@@ -1062,137 +1653,196 @@ impl NotasApp {
         .into_iter()
         .enumerate()
         {
+            let (bg, fg) = reader_colors(value, dark, auto.0, auto.1);
+            let preview = div()
+                .bg(bg)
+                .text_color(fg)
+                .font_family("Charter")
+                .text_lg()
+                .child("Aa");
             let update = ReaderSettings { theme: value, ..current };
-            themes = themes.child(option(("reader-theme", i), label, current.theme == value, update, cx));
+            themes = themes.child(tile(("reader-theme", ix), name, preview, current.theme == value, update, cx));
         }
-        let mut fonts = row("Typeface", &theme);
-        for (i, (value, label)) in [
-            (ReaderFont::Serif, "Serif"),
-            (ReaderFont::Sans, "Sans"),
-            (ReaderFont::Mono, "Mono"),
+
+        let mut fonts = h_flex().gap_2();
+        for (ix, (value, name, family)) in [
+            (ReaderFont::Serif, "Serif", SharedString::from("Charter")),
+            (ReaderFont::Sans, "Sans", theme.font_family.clone()),
+            (ReaderFont::Mono, "Mono", theme.mono_font_family.clone()),
         ]
         .into_iter()
         .enumerate()
         {
+            let preview = div()
+                .bg(theme.muted.opacity(0.35))
+                .text_color(theme.foreground)
+                .font_family(family)
+                .text_xl()
+                .child("Ag");
             let update = ReaderSettings { font: value, ..current };
-            fonts = fonts.child(option(("reader-font", i), label, current.font == value, update, cx));
+            fonts = fonts.child(tile(("reader-font", ix), name, preview, current.font == value, update, cx));
         }
-        let mut widths = row("Width", &theme);
-        for (i, (value, label)) in [
-            (ReaderWidth::Narrow, "Narrow"),
-            (ReaderWidth::Medium, "Medium"),
-            (ReaderWidth::Wide, "Wide"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let update = ReaderSettings { width: value, ..current };
-            widths = widths.child(option(("reader-width", i), label, current.width == value, update, cx));
-        }
-        let mut spacings = row("Spacing", &theme);
-        for (i, (value, label)) in [
-            (ReaderSpacing::Snug, "Snug"),
-            (ReaderSpacing::Normal, "Normal"),
-            (ReaderSpacing::Airy, "Airy"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let update = ReaderSettings { spacing: value, ..current };
-            spacings = spacings.child(option(
-                ("reader-spacing", i),
-                label,
-                current.spacing == value,
-                update,
-                cx,
-            ));
-        }
-        let smaller = ReaderSettings {
-            size: (current.size - 1.).max(ReaderSettings::MIN_SIZE),
-            ..current
-        };
-        let larger = ReaderSettings {
-            size: (current.size + 1.).min(ReaderSettings::MAX_SIZE),
-            ..current
-        };
-        let size = row("Size", &theme)
-            .child(option(("reader-size", 0), "A−", false, smaller, cx))
+
+        let size = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Button::new("reader-size-down")
+                    .ghost()
+                    .xsmall()
+                    .rounded_full()
+                    .child(div().text_xs().child("A"))
+                    .tooltip("Smaller")
+                    .on_click(cx.listener(|this, _, window, cx| this.nudge_size(-1., window, cx))),
+            )
+            .child(div().flex_1().child(Slider::new(&self.reader.size_slider)))
+            .child(
+                Button::new("reader-size-up")
+                    .ghost()
+                    .xsmall()
+                    .rounded_full()
+                    .child(div().text_lg().child("A"))
+                    .tooltip("Larger")
+                    .on_click(cx.listener(|this, _, window, cx| this.nudge_size(1., window, cx))),
+            )
             .child(
                 div()
-                    .w(px(36.))
-                    .text_center()
+                    .w(px(28.))
+                    .text_right()
                     .text_sm()
+                    .font_semibold()
                     .child(format!("{}", current.size as i32)),
-            )
-            .child(option(("reader-size", 1), "A+", false, larger, cx));
+            );
+
+        let widths = segmented(
+            "reader-width",
+            [
+                (ReaderWidth::Narrow, "Narrow"),
+                (ReaderWidth::Medium, "Medium"),
+                (ReaderWidth::Wide, "Wide"),
+            ]
+            .into_iter()
+            .map(|(v, n)| (n, current.width == v, ReaderSettings { width: v, ..current }))
+            .collect(),
+            cx,
+        );
+        let spacings = segmented(
+            "reader-spacing",
+            [
+                (ReaderSpacing::Snug, "Snug"),
+                (ReaderSpacing::Normal, "Normal"),
+                (ReaderSpacing::Airy, "Airy"),
+            ]
+            .into_iter()
+            .map(|(v, n)| (n, current.spacing == v, ReaderSettings { spacing: v, ..current }))
+            .collect(),
+            cx,
+        );
+
+        let section = |title: &'static str, control: AnyElement| {
+            v_flex().gap_2().child(label(title)).child(control)
+        };
 
         v_flex()
             .id("reader-settings")
             .occlude()
             .absolute()
-            .top_2()
-            .right(px(if self.reader.show_panel { PANEL_WIDTH + 12. } else { 12. }))
-            .w(px(320.))
-            .gap_2()
-            .p_3()
-            .rounded_lg()
+            .top(px(PANEL_INSET))
+            .right(px(if self.reader.show_panel {
+                PANEL_WIDTH + PANEL_INSET * 2.
+            } else {
+                PANEL_INSET
+            }))
+            .w(px(340.))
+            .gap_4()
+            .p_4()
+            .rounded_xl()
             .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
+            .border_color(theme.border.opacity(0.5))
+            .bg(self.surface(Surface::List, cx))
+            .text_color(theme.foreground)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 h_flex()
-                    .child(div().flex_1().text_sm().font_semibold().child("Reading"))
+                    .child(div().flex_1().text_base().font_semibold().child("Reading"))
                     .child(
-                        Button::new("reader-settings-close")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
+                        super::modal::close_button("reader-settings-close")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_reader_settings(cx))),
                     ),
             )
-            .child(themes)
-            .child(fonts)
-            .child(size)
-            .child(widths)
-            .child(spacings)
+            .child(section("Theme", themes.into_any_element()))
+            .child(section("Typeface", fonts.into_any_element()))
+            .child(section("Size", size.into_any_element()))
+            .child(section("Width", widths.into_any_element()))
+            .child(section("Spacing", spacings.into_any_element()))
+            .with_spring(
+                "settings-motion",
+                super::modal::popup_spring(self.reader.settings_popup.shown()),
+                |d, phase| d.opacity(phase.0.clamp(0., 1.)).mt(px(-6. * (1. - phase.0))),
+            )
     }
 
     pub(super) fn render_import_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let busy = self.reader.importing;
-        div()
-            .id("import-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui_kit::hsla(0., 0., 0., 0.5))
+        let tint = super::modal::TINT_BLUE;
+        let shown = self.reader.import.shown();
+        super::modal::backdrop_motion("import-motion", shown, super::modal::modal_backdrop("import-backdrop")
             .on_click(cx.listener(|this, _, _, cx| this.close_import(cx)))
-            .child(
-                v_flex()
-                    .id("import-card")
-                    .occlude()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .w(px(520.))
-                    .gap_4()
-                    .p_6()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .child(div().text_lg().font_semibold().child("Import article"))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "Paste a link to an article. Notas saves a clean, readable copy as a \
-                         new note, ready for highlights and questions.",
+            .child(super::modal::card_motion("import-card-motion", shown,
+                self.modal_card("import-card", 520., cx)
+                    .child(super::modal::modal_header(
+                        IconName::Link,
+                        tint,
+                        "Import article",
+                        Some(
+                            "Paste a link. Notas saves a clean, readable copy as a new note, \
+                             ready for highlights and questions."
+                                .into(),
+                        ),
+                        Some(
+                            super::modal::close_button("import-close")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.close_import(cx))),
+                        ),
+                        &theme,
                     ))
-                    .child(Input::new(&self.reader.import_input))
+                    // The link field wears the AI ring like Summarize and Ask:
+                    // still while you paste, turning while the article downloads.
+                    .child(ai_ring(
+                        "import-field".into(),
+                        cx.theme().is_dark(),
+                        px(999.),
+                        self.surface(Surface::List, cx),
+                        // A faint halo: a text field should hint, not shine.
+                        if busy { 0.35 } else { 0.15 },
+                        0.75,
+                        busy,
+                        h_flex()
+                            .gap_2()
+                            .pl_4()
+                            .pr_2()
+                            .py_1()
+                            .child(Icon::new(IconName::Link).small().text_color(ai_color(3)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.reader.import_input).appearance(false)),
+                            ),
+                    ))
                     .when_some(self.reader.import_error.clone(), |d, error| {
-                        d.child(div().text_sm().text_color(theme.danger).child(error))
+                        d.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(theme.danger.opacity(0.12))
+                                .text_sm()
+                                .text_color(theme.danger)
+                                .child(error),
+                        )
                     })
                     .child(
                         h_flex()
@@ -1201,6 +1851,7 @@ impl NotasApp {
                             .child(
                                 Button::new("import-cancel")
                                     .ghost()
+                                    .rounded_full()
                                     .label("Cancel")
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| this.close_import(cx))),
@@ -1208,6 +1859,7 @@ impl NotasApp {
                             .child(
                                 Button::new("import-go")
                                     .primary()
+                                    .rounded_full()
                                     .label(if busy { "Importing…" } else { "Import" })
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -1215,7 +1867,8 @@ impl NotasApp {
                                     })),
                             ),
                     ),
-            )
+                16.,
+            )))
     }
 }
 
@@ -1223,7 +1876,8 @@ impl NotasApp {
 mod tests {
     // Not `use super::*`: through the app module's glob imports that would
     // bring in gpui's `test` attribute and shadow the standard one.
-    use super::{disjoint, reader_colors};
+    use super::{ai_glow, delayed, disjoint, mark_color, reader_colors};
+    use crate::annotations::{Annotation, Color, Kind};
     use crate::settings::ReaderTheme;
     use gpui_kit::component::text::RangeHighlight;
     use gpui_kit::hsla;
@@ -1249,5 +1903,44 @@ mod tests {
         let (dark_bg, dark_fg) = reader_colors(ReaderTheme::Paper, true, auto.0, auto.1);
         assert!(light_bg.l > light_fg.l);
         assert!(dark_bg.l < dark_fg.l);
+    }
+
+    #[test]
+    fn highlights_are_soft_tints_that_fade_in() {
+        let marked = Annotation::highlight("x", Color::Yellow);
+        let asked = Annotation::question(Kind::Explain, "x", "");
+        for dark in [true, false] {
+            assert!(mark_color(&marked, dark, 1.).a <= 0.3);
+            assert!(mark_color(&asked, dark, 1.).a < mark_color(&marked, dark, 1.).a);
+            assert_eq!(mark_color(&marked, dark, 0.).a, 0.);
+        }
+        // Questions are tinted by kind, not one shared brown.
+        assert_ne!(
+            mark_color(&asked, true, 1.).h,
+            mark_color(&Annotation::question(Kind::Define, "x", ""), true, 1.).h
+        );
+    }
+
+    #[test]
+    fn staggered_entrances_wait_for_their_turn() {
+        let ease = delayed(0.4);
+        assert_eq!(ease(0.), 0.);
+        assert_eq!(ease(0.4), 0.);
+        assert!(ease(0.7) > 0. && ease(0.7) < 1.);
+        assert_eq!(ease(1.), 1.);
+    }
+
+    #[test]
+    fn the_ai_glow_orbits_with_four_colors() {
+        let start = ai_glow(0., 1., true);
+        let quarter = ai_glow(0.25, 1., true);
+        assert_eq!(start.len(), 4);
+        // A quarter turn moves each halo to where the next one was.
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(close(f32::from(quarter[0].offset.x), f32::from(start[1].offset.x)));
+        assert!(close(f32::from(quarter[0].offset.y), f32::from(start[1].offset.y)));
+        assert!(ai_glow(0., 0., true).iter().all(|s| s.color.a == 0.));
+        // Light mode glows less.
+        assert!(ai_glow(0., 1., false)[0].color.a < start[0].color.a);
     }
 }

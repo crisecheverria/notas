@@ -21,6 +21,7 @@ use crate::vim::Vim;
 use crate::watcher::VaultWatcher;
 
 mod finder_ui;
+mod modal;
 mod reader_ui;
 mod update_ui;
 mod vim_ui;
@@ -111,7 +112,12 @@ pub struct NotasApp {
     tag_input: Entity<InputState>,
     new_notebook: Entity<InputState>,
     adding_notebook: bool,
-    show_mcp: bool,
+    /// The MCP Server panel.
+    mcp: modal::Presence,
+    update_popup: modal::Presence,
+    finder_popup: modal::Presence,
+    /// A closed finder, kept only while its closing animation plays.
+    finder_leaving: Option<finder_ui::Finder>,
     update_state: Option<update_ui::UpdateState>,
     /// Newer version found by a background check, shown in the status bar.
     update_hint: Option<String>,
@@ -169,6 +175,12 @@ impl NotasApp {
                         if matches!(event, InputEvent::PressEnter { .. }) {
                             this.submit_ask(window, cx);
                         }
+                    },
+                ),
+                cx.subscribe(
+                    &reader.size_slider,
+                    |this, _, event: &gpui_kit::component::slider::SliderEvent, cx| {
+                        this.on_size_slider(event, cx)
                     },
                 ),
                 cx.subscribe_in(
@@ -296,7 +308,10 @@ impl NotasApp {
             tag_input,
             new_notebook,
             adding_notebook: false,
-            show_mcp: false,
+            mcp: Default::default(),
+            update_popup: Default::default(),
+            finder_popup: Default::default(),
+            finder_leaving: None,
             update_state: None,
             update_hint: Self::persisted_update_hint(),
             finder: None,
@@ -458,7 +473,10 @@ impl NotasApp {
         self.dirty = false;
         self.autosave = None;
         self.vim.reset();
+        // Notes open in the reading view; ⌘E or the mode buttons switch.
+        self.mode = ViewMode::Preview;
         self.sync_reader(cx);
+        self.show_notebook_if_annotated(cx);
         cx.notify();
     }
 
@@ -542,6 +560,8 @@ impl NotasApp {
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
                 self.refresh(cx);
                 self.open_note(&note.id, window, cx);
+                // A new note is for writing.
+                self.mode = ViewMode::Edit;
                 self.title.update(cx, |s, cx| {
                     s.focus(window, cx);
                     s.select_all(window, cx);
@@ -827,10 +847,8 @@ impl NotasApp {
             })
             .detach();
         }
-        if self.full_width && self.open.is_some() {
-            if self.mode == ViewMode::Preview {
-                self.mode = ViewMode::Split;
-            }
+        // The view mode stays as it is; only an editing view takes focus.
+        if self.full_width && self.open.is_some() && self.mode != ViewMode::Preview {
             self.editor
                 .update(cx, |editor, cx| editor.focus(window, cx));
         }
@@ -838,7 +856,8 @@ impl NotasApp {
     }
 
     fn on_show_mcp(&mut self, _: &ShowMcp, _: &mut Window, cx: &mut Context<Self>) {
-        self.show_mcp = !self.show_mcp;
+        let show = !self.mcp.shown();
+        self.set_presence(modal::mcp, show, None, cx);
         cx.notify();
     }
 
@@ -1382,6 +1401,7 @@ impl NotasApp {
                             .ghost()
                             .small()
                             .icon(IconName::ALargeSmall)
+                            .selected(self.reader_settings_open())
                             .tooltip("Reading settings")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_reader_settings(cx))),
                     )
@@ -1390,6 +1410,7 @@ impl NotasApp {
                             .ghost()
                             .small()
                             .icon(IconName::PanelRight)
+                            .selected(self.notebook_open())
                             .tooltip("Notebook: highlights and questions")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_notebook_panel(cx))),
                     )
@@ -1588,55 +1609,35 @@ impl NotasApp {
                 .child(
                     div()
                         .p_3()
-                        .rounded_md()
-                        .bg(theme.muted)
+                        .rounded_lg()
+                        .bg(theme.muted.opacity(0.6))
                         .font_family(theme.mono_font_family.clone())
                         .text_xs()
                         .child(text),
                 )
         };
 
-        div()
-            .id("mcp-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui_kit::hsla(0., 0., 0., 0.5))
+        let shown = self.mcp.shown();
+        modal::backdrop_motion("mcp-motion", shown, modal::modal_backdrop("mcp-backdrop")
             .on_click(cx.listener(|this, _, _, cx| {
-                this.show_mcp = false;
-                cx.notify();
+                this.set_presence(modal::mcp, false, None, cx);
             }))
-            .child(
-                v_flex()
-                    .id("mcp-card")
-                    .occlude()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .w(px(680.))
+            .child(modal::card_motion("mcp-card-motion", shown,
+                self.modal_card("mcp-card", 680., cx)
                     .max_h(px(640.))
                     .overflow_y_scroll()
-                    .gap_4()
-                    .p_6()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .child(
-                        h_flex()
-                            .child(div().flex_1().text_lg().font_semibold().child("MCP Server"))
-                            .child(
-                                Button::new("mcp-close")
-                                    .ghost()
-                                    .small()
-                                    .icon(IconName::X)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_mcp = false;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
+                    .child(modal::modal_header(
+                        IconName::Plug,
+                        modal::TINT_ORANGE,
+                        "MCP Server",
+                        Some("Let agents such as Claude Code read and edit this vault.".into()),
+                        Some(modal::close_button("mcp-close").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.set_presence(modal::mcp, false, None, cx);
+                            },
+                        ))),
+                        &theme,
+                    ))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(
                         "Notas ships an MCP server (notas-mcp) that lets agents such as Claude \
                              Code list, read, create, patch and search your notes. It runs over \
@@ -1669,7 +1670,8 @@ impl NotasApp {
                                     .child(tools),
                             ),
                     ),
-            )
+                16.,
+            )))
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1775,10 +1777,16 @@ impl Render for NotasApp {
             .text_color(cx.theme().foreground)
             .child(self.render_panes(cx))
             .child(self.render_status_bar(cx))
-            .children(self.show_mcp.then(|| self.render_mcp_panel(cx)))
-            .children(self.update_state.is_some().then(|| self.render_update_panel(cx)))
+            .children(self.mcp.mounted().then(|| self.render_mcp_panel(cx)))
+            .children(
+                (self.update_popup.mounted() && self.update_state.is_some())
+                    .then(|| self.render_update_panel(cx)),
+            )
             .children(self.import_open().then(|| self.render_import_panel(cx)))
-            .children(self.finder.is_some().then(|| self.render_finder(cx)))
+            .children(
+                (self.finder.is_some() || self.finder_leaving.is_some())
+                    .then(|| self.render_finder(cx)),
+            )
     }
 }
 

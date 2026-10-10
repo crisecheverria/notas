@@ -82,6 +82,7 @@ impl NotasApp {
             return;
         }
         self.update_state = Some(UpdateState::Checking);
+        self.set_presence(super::modal::update, true, None, cx);
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -135,8 +136,12 @@ impl NotasApp {
 
     fn close_update_panel(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.update_state, Some(UpdateState::Downloading(_))) {
-            self.update_state = None;
-            cx.notify();
+            self.set_presence(
+                super::modal::update,
+                false,
+                Some(|app| app.update_state = None),
+                cx,
+            );
         }
     }
 
@@ -176,8 +181,8 @@ impl NotasApp {
                             .max_h(px(180.))
                             .overflow_hidden()
                             .p_3()
-                            .rounded_md()
-                            .bg(theme.muted)
+                            .rounded_lg()
+                            .bg(theme.muted.opacity(0.6))
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(release.notes.clone()),
@@ -195,6 +200,7 @@ impl NotasApp {
                 actions = actions.child(
                     Button::new("update-page")
                         .ghost()
+                        .rounded_full()
                         .label("View release")
                         .on_click(move |_, _, cx| cx.open_url(&page)),
                 );
@@ -203,6 +209,7 @@ impl NotasApp {
                     actions = actions.child(
                         Button::new("update-install")
                             .primary()
+                            .rounded_full()
                             .label("Download and Install")
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_update(release.clone(), cx)
@@ -225,6 +232,7 @@ impl NotasApp {
                 actions = actions.child(
                     Button::new("update-retry")
                         .ghost()
+                        .rounded_full()
                         .label("Try Again")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.on_check_updates(&CheckForUpdates, window, cx)
@@ -236,36 +244,39 @@ impl NotasApp {
             actions = actions.child(
                 Button::new("update-close")
                     .ghost()
+                    .rounded_full()
                     .label("Close")
                     .on_click(cx.listener(|this, _, _, cx| this.close_update_panel(cx))),
             );
         }
 
-        div()
-            .id("update-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui_kit::hsla(0., 0., 0., 0.5))
+        let icon = match state {
+            Some(UpdateState::Failed(_)) => (IconName::TriangleAlert, theme.danger),
+            Some(UpdateState::Available(_)) | Some(UpdateState::Downloading(_)) => {
+                (IconName::Download, super::modal::TINT_GREEN)
+            }
+            _ => (IconName::RefreshCw, super::modal::TINT_BLUE),
+        };
+        let can_close = !matches!(state, Some(UpdateState::Downloading(_)));
+        let shown = self.update_popup.shown();
+        super::modal::backdrop_motion("update-motion", shown, super::modal::modal_backdrop("update-backdrop")
             .on_click(cx.listener(|this, _, _, cx| this.close_update_panel(cx)))
-            .child(
-                v_flex()
-                    .id("update-card")
-                    .occlude()
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .w(px(440.))
-                    .gap_4()
-                    .p_6()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .child(div().text_lg().font_semibold().child(title))
+            .child(super::modal::card_motion("update-card-motion", shown,
+                self.modal_card("update-card", 460., cx)
+                    .child(super::modal::modal_header(
+                        icon.0,
+                        icon.1,
+                        title,
+                        None,
+                        can_close.then(|| {
+                            super::modal::close_button("update-x").on_click(
+                                cx.listener(|this, _, _, cx| this.close_update_panel(cx)),
+                            )
+                        }),
+                        &theme,
+                    ))
                     .child(div().text_sm().child(body))
-                    .child(actions),
-            )
+                    .child(actions), 16.),
+            ))
     }
 }

@@ -31,6 +31,8 @@ pub enum Kind {
     Ask,
     Explain,
     Define,
+    /// A summary of the whole note; it has no passage.
+    Summary,
 }
 
 impl Kind {
@@ -40,6 +42,7 @@ impl Kind {
             Kind::Ask => "ask",
             Kind::Explain => "explain",
             Kind::Define => "define",
+            Kind::Summary => "summary",
         }
     }
 
@@ -49,6 +52,7 @@ impl Kind {
             "ask" => Kind::Ask,
             "explain" => Kind::Explain,
             "define" => Kind::Define,
+            "summary" => Kind::Summary,
             _ => return None,
         })
     }
@@ -59,6 +63,7 @@ impl Kind {
             Kind::Ask => "Ask",
             Kind::Explain => "Explain",
             Kind::Define => "Define",
+            Kind::Summary => "Summary",
         }
     }
 }
@@ -154,6 +159,11 @@ pub fn join(text: &str, items: &[Item]) -> String {
     format!("{text}\n\n{HEADING}\n\n{}\n", blocks.join("\n\n"))
 }
 
+/// The note's summary, if it has one.
+pub fn summary(items: &[Item]) -> Option<&Annotation> {
+    notes(items).find(|n| n.kind == Kind::Summary)
+}
+
 /// The annotations Notas understands, in order.
 pub fn notes(items: &[Item]) -> impl Iterator<Item = &Annotation> {
     items.iter().filter_map(|item| match item {
@@ -238,7 +248,7 @@ fn parse_block(lines: &[&str]) -> Item {
         }
     }
     let quote = quote.join("\n").trim().to_string();
-    if quote.is_empty() {
+    if quote.is_empty() && kind != Kind::Summary {
         return raw();
     }
     let (color, question) = match kind {
@@ -369,6 +379,18 @@ My own note about the article.\n";
         let (text, items) = split(body);
         assert_eq!(items, vec![Item::Raw("> [!NOTE]\n> Mine".into())]);
         assert_eq!(join(text, &items), body);
+    }
+
+    #[test]
+    fn summaries_have_no_passage() {
+        let note = Annotation::question(Kind::Summary, "", "");
+        let body = join("T", &[Item::Note(Annotation { answer: "Short.\n\n- Claim".into(), ..note.clone() })]);
+        assert_eq!(body, "T\n\n## Annotations\n\n> [!summary]\n>\n> Short.\n>\n> - Claim\n");
+        let (_, items) = split(&body);
+        assert_eq!(summary(&items).map(|s| s.answer.as_str()), Some("Short.\n\n- Claim"));
+        // A pending summary, with no answer yet, still round-trips.
+        let pending = join("T", &[Item::Note(note.clone())]);
+        assert_eq!(split(&pending).1, vec![Item::Note(note)]);
     }
 
     #[test]

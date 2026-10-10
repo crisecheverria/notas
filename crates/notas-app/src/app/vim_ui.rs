@@ -39,7 +39,7 @@ impl NotasApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.vim_enabled || self.finder.is_some() || self.show_mcp {
+        if !self.vim_enabled || self.finder.is_some() || self.mcp.shown() {
             return false;
         }
         if !self.editor.read(cx).focus_handle(cx).is_focused(window) {
