@@ -1,18 +1,26 @@
 # Notas
 
-A local-first Markdown notes app for macOS, written in Rust with [GPUI](https://gpui.rs) (the UI framework behind the Zed editor). Your notes are plain `.md` files in a folder you own, and a built-in [MCP](https://modelcontextprotocol.io) server lets AI agents read, search and edit them.
+A local-first Markdown notes app for macOS, written in Rust with [GPUI](https://gpui.rs) (the UI framework behind the Zed editor). Your notes are plain `.md` files in a folder you own, and a built-in [MCP](https://modelcontextprotocol.io) server lets AI agents read, search and edit them. Import articles from a link, highlight what matters, and ask Claude about any passage as you read.
 
 Inspired by [Inkdrop](https://www.inkdrop.app): a fast native app instead of Electron, with Markdown editing, live preview, notebooks, tags and an agent-friendly API.
 
 ## Features
 
+**Reading with Claude**
+- Import an article from a link (`⌘⇧I`, or paste a lone link into an empty note): Notas keeps the readable part of the page and saves it as a note
+- Notes open in a reading view with themes (Auto, Paper, Sepia), serif, sans or mono type, a size slider, and adjustable width and spacing
+- Select text to highlight it in four colours, or to **Ask**, **Explain** or **Define** it with Claude; **Summarize** gives a short take and the key claims
+- A Notebook panel lists highlights and answers beside the text; click one to jump to its passage
+- Highlights and answers are stored in the note itself as plain Markdown (see [Reading with Claude](#reading-with-claude))
+
 **Writing**
-- Edit, side-by-side Split and Preview modes, with autosave
+- Edit, side-by-side Split and Preview (reading) modes, with autosave
 - Syntax highlighting for fenced code in about 35 languages, in both the editor and the preview
 - GitHub-style alerts (`> [!NOTE]`), tables, task lists, `<sub>`/`<sup>`/`<kbd>`, hidden `<!-- comments -->`
 - `[[Wiki links]]` between notes (clicking a link to a missing note creates it)
 - Paste or drag images into a note; they are stored in the vault and shown in the preview
 - Optional Vim mode, a full-width focus mode and dark mode
+- A Liquid Glass sidebar on macOS 26, and panels and popups that move on springs (still when Reduce Motion is on)
 - In-app updates: check, download, verify and install from the Notas menu
 
 **Organising and finding**
@@ -44,10 +52,10 @@ Inspired by [Inkdrop](https://www.inkdrop.app): a fast native app instead of Ele
 | Crate | What it is |
 | --- | --- |
 | `crates/notas-core` | Vault storage: notes, notebooks, tags, search, backlinks, attachments |
-| `crates/notas-app` | The desktop app (`notas`): UI, fuzzy finder, Vim engine, Markdown preview rewrites |
+| `crates/notas-app` | The desktop app (`notas`): UI, reading view, article import, Claude bridge, fuzzy finder, Vim engine, Markdown preview rewrites, updater |
 | `crates/notas-mcp` | MCP server over stdio (`notas-mcp`) |
 | `assets/` | App icon (`icon.svg`) |
-| `scripts/` | `bundle-macos.sh` builds and installs `Notas.app` |
+| `scripts/` | `bundle-macos.sh` builds and installs `Notas.app`, `release.sh` publishes a signed download, `demo.sh` opens a throwaway demo vault for screenshots, `web-media.sh` prepares landing-page video and images |
 
 ## The vault
 
@@ -112,6 +120,32 @@ export NOTARY_PROFILE="notas-notary"       # created with `xcrun notarytool stor
 
 `scripts/bundle-macos.sh --dmg [--notarize]` builds the DMG on its own (`target/bundle/Notas.dmg`). Without a Developer ID identity the build is ad-hoc signed, so macOS warns on first launch; `release.sh` refuses to publish that unless you pass `--allow-unsigned`.
 
+## Reading with Claude
+
+**Import.** `⌘⇧I` (Note → Import Article from Link…) takes a URL, downloads the page, keeps the readable part with [`dom_smoothie`](https://crates.io/crates/dom_smoothie) (a port of Mozilla Readability, the engine behind Firefox Reader View) and converts it to Markdown. The note starts with a source line (site, author, reading time) and is tagged `article`. Pasting a lone link into an empty note does the same into that note.
+
+**Highlight and ask.** In the reading view (`⌘E`), select text and pick a colour to highlight it, or **Ask** (type a question), **Explain** or **Define**. **Summarize** at the top of a note summarizes the whole thing. Answers appear in the Notebook panel (toggle it from the toolbar), which shows on its own for notes that have highlights or questions.
+
+**Stored as Markdown.** Everything lives in an `## Annotations` section at the end of the note, one callout per entry, so other editors, git and agents over MCP all see it:
+
+```markdown
+## Annotations
+
+> [!highlight] yellow
+> > Nowadays, Bun's CLI gets over 22 million monthly downloads.
+
+> [!explain]
+> > use-after-free in UDPSocket.send()
+>
+> A memory-safety bug where a callback runs while the buffer is being freed…
+```
+
+A passage is found again by searching for its quoted text, so highlights survive edits elsewhere in the note. Text you write in that section yourself is kept.
+
+**How Claude is reached.** Notas runs the [Claude Code](https://claude.com/claude-code) CLI (`claude -p`) with your existing login, so there is no API key to configure. Each question is one quick turn on **Haiku**, with no tools, no MCP servers and no session history. Notas sends the highlighted passage with about 1,500 characters around it, or for a summary the note text (up to about 24,000 characters). It finds `claude` in the usual install locations or your login shell's `PATH`; set `NOTAS_CLAUDE` to point at another binary. Without Claude Code everything else works, and the Claude actions explain how to set it up.
+
+Reading settings are saved under `"reader"` in `~/Library/Application Support/Notas/settings.json`.
+
 ## Connect agents (MCP)
 
 `notas-mcp` is a stdio server: your MCP client starts it on demand, so there is no port or password. The in-app panel (`⌘,`) shows the exact path and a copy-ready config.
@@ -128,9 +162,10 @@ Tools: `list-notebooks`, `create-notebook`, `rename-notebook`, `delete-notebook`
 | Shortcut | Action |
 | --- | --- |
 | `⌘N` | New note |
+| `⌘⇧I` | Import an article from a link |
 | `⌘P` | Fuzzy finder |
 | `⌘K` | Search the note list |
-| `⌘E` | Toggle preview |
+| `⌘E` | Toggle the reading view (preview) |
 | `⌘\` | Toggle split view |
 | `⌘⇧D` | Full width: hide the sidebar and note list |
 | `⌘⇧P` | Pin or unpin the note |
@@ -146,7 +181,8 @@ Optional and off by default. Toggle it with `⌘⇧V`; the choice is saved in `~
 - **Insert** (normal typing) and **Normal** are switched with `Esc`, `i a I A o O`; `v` and `V` start Visual selections.
 - Motions: `h j k l w b e W B E 0 ^ $ gg G { } f F t T ; ,`, with counts such as `3w`.
 - Operators: `d c y` with a motion or text object (`iw aw i" i( i[ i{`), `dd cc yy`, and `x X D C s S Y p P J r ~ u Ctrl-R`.
-- Not included: `.` repeat, `/` search, `:` commands, macros and registers.
+- Search: `/` (forward) or `?` (backward), then `Enter`; `n` and `N` repeat it.
+- Not included: `.` repeat, `:` commands, macros and registers.
 
 ## Updates
 
