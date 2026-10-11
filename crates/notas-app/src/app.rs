@@ -1553,9 +1553,17 @@ impl NotasApp {
                 .into_any_element(),
         };
 
+        // In the reading view the reading theme covers the whole pane, so the
+        // toolbar, title and tags sit on the same page as the article.
+        let (page_bg, page_fg) = if self.mode == ViewMode::Preview {
+            self.reader_page_colors(cx)
+        } else {
+            (self.surface(Surface::Editor, cx), cx.theme().foreground)
+        };
         v_flex()
             .size_full()
-            .bg(self.surface(Surface::Editor, cx))
+            .bg(page_bg)
+            .text_color(page_fg)
             .child(toolbar)
             .child(header)
             .child(div().flex_1().min_h_0().child(body))

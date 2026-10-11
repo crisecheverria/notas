@@ -785,6 +785,18 @@ impl NotasApp {
         cx.notify();
     }
 
+    /// Background and text color of the reading theme, used for the whole
+    /// note pane (toolbar, title, tags and article) in the reading view.
+    pub(super) fn reader_page_colors(&self, cx: &App) -> (Hsla, Hsla) {
+        let theme = cx.theme();
+        reader_colors(
+            self.reader.settings.theme,
+            theme.is_dark(),
+            self.surface(Surface::Editor, cx),
+            theme.foreground,
+        )
+    }
+
     pub(super) fn reader_settings_open(&self) -> bool {
         self.reader.settings_popup.shown()
     }
@@ -948,12 +960,7 @@ impl NotasApp {
     pub(super) fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let settings = self.reader.settings;
-        let (bg, fg) = reader_colors(
-            settings.theme,
-            theme.is_dark(),
-            self.surface(Surface::Editor, cx),
-            theme.foreground,
-        );
+        let (bg, fg) = self.reader_page_colors(cx);
         let font: SharedString = match settings.font {
             ReaderFont::Serif => "Charter".into(),
             ReaderFont::Sans => theme.font_family.clone(),
