@@ -13,7 +13,7 @@ const BACKDROP_ALPHA: f32 = 0.6;
 /// feel responsive and reverse smoothly if reopened while closing.
 const POPUP_SPRING: SpringConfig = SpringConfig::new(420., 41., 1.);
 /// A closed popup stays mounted this long so its closing spring can play.
-const POPUP_LINGER: Duration = Duration::from_millis(280);
+pub(super) const POPUP_LINGER: Duration = Duration::from_millis(280);
 
 /// Whether a popup is open, and whether it is still on screen while closing.
 #[derive(Default, Clone, Copy)]
@@ -236,6 +236,9 @@ pub(super) fn import(app: &mut NotasApp) -> &mut Presence {
 }
 pub(super) fn reader_settings(app: &mut NotasApp) -> &mut Presence {
     &mut app.reader.settings_popup
+}
+pub(super) fn diagram_viewer(app: &mut NotasApp) -> &mut Presence {
+    &mut app.diagram_viewer_popup
 }
 pub(super) fn toolbar(app: &mut NotasApp) -> &mut Presence {
     &mut app.reader.toolbar

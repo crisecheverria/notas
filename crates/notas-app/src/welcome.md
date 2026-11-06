@@ -7,6 +7,14 @@ Notas is a Markdown notebook that stores everything as **plain `.md` files** in 
 - Toggle **Edit**, **Split** and **Preview** from the toolbar, or press `⌘E` / `⌘\`.
 - Notes save automatically as you type.
 - Link notes with `[[Note Title]]`. Clicking a link in the preview opens that note, or creates it if it doesn't exist yet: [[Ideas]].
+- Draw diagrams with a [Mermaid](https://mermaid.js.org) code block, and click one to zoom:
+
+```mermaid
+flowchart LR
+  A[Plain text] --> B{Preview?}
+  B -->|yes| C[A diagram]
+  B -->|no| D[Still plain text]
+```
 
 ## Organising
 

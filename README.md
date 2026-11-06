@@ -17,6 +17,7 @@ Inspired by [Inkdrop](https://www.inkdrop.app): a fast native app instead of Ele
 - Edit, side-by-side Split and Preview (reading) modes, with autosave
 - Syntax highlighting for fenced code in about 35 languages, in both the editor and the preview
 - GitHub-style alerts (`> [!NOTE]`), tables, task lists, `<sub>`/`<sup>`/`<kbd>`, hidden `<!-- comments -->`
+- Mermaid diagrams: a ` ```mermaid ` code block is drawn in the note's reading theme by [Pele](https://pele.run); click one to zoom and pan
 - `[[Wiki links]]` between notes (clicking a link to a missing note creates it)
 - Paste or drag images into a note; they are stored in the vault and shown in the preview
 - Optional Vim mode, a full-width focus mode and dark mode
@@ -41,6 +42,7 @@ Inspired by [Inkdrop](https://www.inkdrop.app): a fast native app instead of Ele
 | UI | [GPUI](https://gpui.rs) through [`gpui-kit`](https://github.com/longbridge/gpui-kit) / `gpui-component` (Metal rendering on macOS) |
 | Markdown rendering | `markdown-rs` (CommonMark + GFM) via GPUI's text view |
 | Code highlighting | [tree-sitter](https://tree-sitter.github.io) grammars bundled with `gpui-component` |
+| Diagrams | [Pele](https://pele.run) (MIT, bundled in `crates/notas-app/vendor/pele`) on the [QuickJS](https://crates.io/crates/rquickjs) engine |
 | Fuzzy matching | [`nucleo-matcher`](https://crates.io/crates/nucleo-matcher) (the matcher used by Helix; fzf-compatible scoring) |
 | Agent integration | [`rmcp`](https://crates.io/crates/rmcp) (Rust MCP SDK) on `tokio`, with `schemars` for tool schemas |
 | Storage | Files on disk: `serde`, `serde_yaml`, `serde_json`, `chrono`, `uuid`, `walkdir` |

@@ -20,6 +20,8 @@ use crate::markdown::preview_markdown;
 use crate::vim::Vim;
 use crate::watcher::VaultWatcher;
 
+mod diagram_ui;
+mod diagram_viewer;
 mod finder_ui;
 mod modal;
 mod reader_ui;
@@ -105,6 +107,10 @@ pub struct NotasApp {
     mode: ViewMode,
     dirty: bool,
     preview: SharedString,
+    diagrams: std::cell::RefCell<Vec<diagram_ui::DiagramSlot>>,
+    diagram_column: std::rc::Rc<std::cell::Cell<f32>>,
+    diagram_viewer: Option<diagram_viewer::DiagramViewer>,
+    diagram_viewer_popup: modal::Presence,
     status: SharedString,
 
     search: Entity<InputState>,
@@ -283,7 +289,9 @@ impl NotasApp {
         let finder_keys = cx.intercept_keystrokes(move |event, window, cx| {
             if let Some(app) = weak.upgrade()
                 && app.update(cx, |app, cx| {
-                    app.finder_key(event, window, cx) || app.vim_key(event, window, cx)
+                    app.diagram_viewer_key(event, cx)
+                        || app.finder_key(event, window, cx)
+                        || app.vim_key(event, window, cx)
                 })
             {
                 cx.stop_propagation();
@@ -302,6 +310,10 @@ impl NotasApp {
             mode: ViewMode::Split,
             dirty: false,
             preview: SharedString::default(),
+            diagrams: Default::default(),
+            diagram_column: Default::default(),
+            diagram_viewer: None,
+            diagram_viewer_popup: Default::default(),
             status: format!("Vault: {}", vault.root().display()).into(),
             search,
             title,
@@ -461,6 +473,8 @@ impl NotasApp {
         self.editor
             .update(cx, |e, cx| e.set_value(note.body.clone(), window, cx));
         self.preview = preview_markdown(&note.body).into();
+        // Another note's diagrams shouldn't show while this note's are drawn.
+        self.trim_diagrams(0, cx);
         self.open = Some(OpenNote {
             id: note.id,
             title: note.title,
@@ -1311,7 +1325,7 @@ impl NotasApp {
     }
 
     fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let Some(open) = &self.open else {
             return v_flex()
                 .size_full()
@@ -1490,6 +1504,7 @@ impl NotasApp {
 
         let note_dir = self.vault.root().join(&open.notebook);
         let mut pieces = v_flex().gap_2();
+        let mut diagrams = 0;
         for (ix, piece) in split_images(&self.preview, &note_dir)
             .into_iter()
             .enumerate()
@@ -1516,6 +1531,10 @@ impl NotasApp {
                         .border_1()
                         .border_color(theme.border),
                 ),
+                PreviewPiece::Diagram { source } => {
+                    diagrams += 1;
+                    pieces.child(self.render_diagram(diagrams - 1, &source, cx))
+                }
             };
         }
         let preview = div()
@@ -1763,6 +1782,11 @@ impl NotasApp {
 
 impl Render for NotasApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let diagram_viewer = self
+            .diagram_viewer_popup
+            .mounted()
+            .then(|| self.render_diagram_viewer(cx))
+            .flatten();
         v_flex()
             .size_full()
             .track_focus(&self.focus_handle)
@@ -1795,6 +1819,7 @@ impl Render for NotasApp {
                 (self.finder.is_some() || self.finder_leaving.is_some())
                     .then(|| self.render_finder(cx)),
             )
+            .children(diagram_viewer)
     }
 }
 
@@ -1827,16 +1852,36 @@ fn is_image_path(path: &std::path::Path) -> bool {
 enum PreviewPiece {
     Markdown(String),
     Image { path: std::path::PathBuf },
+    Diagram { source: String },
 }
 
 /// Splits Markdown around images stored in the vault. The preview renderer
 /// only loads `data:` and HTTP images, so local ones are drawn separately.
 /// Paths resolve relative to the note's folder; code fences are left alone.
+/// Closed `mermaid` fences are split out too, to be drawn as diagrams.
 fn split_images(md: &str, dir: &std::path::Path) -> Vec<PreviewPiece> {
     let mut pieces = Vec::new();
     let mut text = String::new();
     let mut in_fence = false;
-    for line in md.split_inclusive('\n') {
+    let mut remaining = md;
+    while !remaining.is_empty() {
+        let end = remaining.find('\n').map_or(remaining.len(), |ix| ix + 1);
+        let line = &remaining[..end];
+        remaining = &remaining[end..];
+        if !in_fence
+            && let Some(fence) = crate::markdown::mermaid_fence(line)
+            && let Some((source, after)) = crate::markdown::mermaid_body(remaining, fence)
+        {
+            if !text.trim().is_empty() {
+                pieces.push(PreviewPiece::Markdown(std::mem::take(&mut text)));
+            }
+            text.clear();
+            pieces.push(PreviewPiece::Diagram {
+                source: source.to_string(),
+            });
+            remaining = after;
+            continue;
+        }
         if line.trim_start().starts_with("```") {
             in_fence = !in_fence;
         }
@@ -1898,6 +1943,39 @@ mod tests {
         assert!(is_image_path(Path::new("a.jpeg")));
         assert!(!is_image_path(Path::new("notes.md")));
         assert!(!is_image_path(Path::new("noext")));
+    }
+
+    #[test]
+    fn closed_mermaid_fences_become_diagrams() {
+        let pieces = split_images(
+            "intro\n\n```mermaid\nflowchart LR\n  A --> B\n```\nafter\n~~~Mermaid title\npie\n~~~\n",
+            Path::new("/v"),
+        );
+        assert_eq!(pieces.len(), 4);
+        assert!(matches!(&pieces[0], PreviewPiece::Markdown(t) if t == "intro\n\n"));
+        assert!(
+            matches!(&pieces[1], PreviewPiece::Diagram { source } if source == "flowchart LR\n  A --> B\n")
+        );
+        assert!(matches!(&pieces[2], PreviewPiece::Markdown(t) if t == "after\n"));
+        assert!(matches!(&pieces[3], PreviewPiece::Diagram { source } if source == "pie\n"));
+    }
+
+    #[test]
+    fn other_fences_stay_text() {
+        // Still being typed, so it reads as code until it is closed.
+        let open = "```mermaid\nflowchart LR\n";
+        assert!(
+            matches!(&split_images(open, Path::new("/v"))[..], [PreviewPiece::Markdown(t)] if t == open)
+        );
+        // An example inside another code block is not a diagram.
+        let nested = "````\n```mermaid\npie\n```\n````\n";
+        assert!(
+            matches!(&split_images(nested, Path::new("/v"))[..], [PreviewPiece::Markdown(t)] if t == nested)
+        );
+        let python = "```python\nx\n```\n";
+        assert!(
+            matches!(&split_images(python, Path::new("/v"))[..], [PreviewPiece::Markdown(t)] if t == python)
+        );
     }
 
     #[test]

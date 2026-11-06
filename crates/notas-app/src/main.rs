@@ -5,10 +5,12 @@ mod claude;
 mod finder;
 mod glass;
 mod markdown;
+mod mermaid;
 mod settings;
 mod updater;
 mod vim;
 mod watcher;
+mod zoom;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;

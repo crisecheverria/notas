@@ -76,6 +76,30 @@ pub fn split_blocks(markdown: &str) -> Vec<String> {
     blocks
 }
 
+/// The opening fence (`` ``` `` or `~~~`, as written) of a Mermaid code block.
+pub fn mermaid_fence(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let len = trimmed.chars().take_while(|&c| c == marker).count();
+    let info = trimmed[len..].split_whitespace().next()?;
+    (len >= 3 && info.eq_ignore_ascii_case("mermaid")).then(|| &trimmed[..len])
+}
+
+/// Splits what follows an opening `fence` into the block's text and whatever
+/// comes after its closing fence. `None` if the block is never closed.
+pub fn mermaid_body<'a>(text: &'a str, fence: &str) -> Option<(&'a str, &'a str)> {
+    let marker = fence.chars().next()?;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let close = line.trim();
+        if close.len() >= fence.len() && close.chars().all(|c| c == marker) {
+            return Some((&text[..offset], &text[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    None
+}
+
 /// Maps common fence language names the highlighter doesn't know onto ones it
 /// does (`zsh` → `bash`), leaving everything else untouched.
 pub fn normalize_fence_language(line: &str) -> String {

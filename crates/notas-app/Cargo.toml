@@ -17,6 +17,7 @@ dirs.workspace = true
 raw-window-handle = "0.6"
 dom_smoothie = "0.18"
 htmd = "0.5"
+rquickjs = "0.14"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

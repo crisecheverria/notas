@@ -124,6 +124,7 @@ struct Pending {
 enum Piece {
     Text(usize),
     Image(PathBuf),
+    Diagram(String),
 }
 
 struct Selection {
@@ -401,8 +402,11 @@ impl NotasApp {
                     }
                 }
                 PreviewPiece::Image { path } => pieces.push(Piece::Image(path)),
+                PreviewPiece::Diagram { source } => pieces.push(Piece::Diagram(source)),
             }
         }
+        let diagrams = pieces.iter().filter(|p| matches!(p, Piece::Diagram(_))).count();
+        self.trim_diagrams(diagrams, cx);
         for (ix, source) in sources.iter().enumerate() {
             match self.reader.states.get(ix) {
                 Some(state) => {
@@ -1001,6 +1005,7 @@ impl NotasApp {
             // Measured first, so the paragraphs below can be placed relative to it.
             .child(measure(layout.clone(), |l, b| update(&mut l.column_top, f32::from(b.top()))));
         column = column.child(self.render_summary(cx));
+        let mut diagrams = 0;
         for piece in &self.reader.pieces {
             column = match piece {
                 Piece::Text(ix) => {
@@ -1050,6 +1055,10 @@ impl NotasApp {
                         .border_1()
                         .border_color(theme.border),
                 ),
+                Piece::Diagram(source) => {
+                    diagrams += 1;
+                    column.child(self.render_diagram(diagrams - 1, source, cx))
+                }
             };
         }
 
