@@ -19,8 +19,10 @@ use gpui_kit::component::text::{RangeHighlight, SelectionFormat, TextViewState};
 
 use super::*;
 use crate::annotations::{self, Annotation, Color, Item, Kind};
-use crate::settings::{ReaderFont, ReaderSettings, ReaderSpacing, ReaderTheme, ReaderWidth, Settings};
 use crate::markdown::split_blocks;
+use crate::settings::{
+    ReaderFont, ReaderSettings, ReaderSpacing, ReaderTheme, ReaderWidth, Settings,
+};
 use crate::{ImportArticle, article, claude};
 
 /// How long the reading view waits for its text to be parsed before it gives
@@ -174,7 +176,8 @@ impl Reader {
             sources: Vec::new(),
             selection: None,
             asking: false,
-            ask_input: cx.new(|cx| InputState::new(window, cx).placeholder("Ask about this passage…")),
+            ask_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Ask about this passage…")),
             pending: HashSet::new(),
             filter: Filter::All,
             show_panel: false,
@@ -234,7 +237,12 @@ fn mark_color(note: &Annotation, dark: bool, fade: f32) -> Hsla {
         (_, true) => 0.14,
         (_, false) => 0.20,
     };
-    hsla(base.h, base.s * 0.85, if dark { 0.72 } else { base.l }, alpha * fade)
+    hsla(
+        base.h,
+        base.s * 0.85,
+        if dark { 0.72 } else { base.l },
+        alpha * fade,
+    )
 }
 
 /// "1 question", "2 questions", "0 questions".
@@ -270,7 +278,11 @@ const LIGHT_GLOW: f32 = 0.4;
 
 /// Four soft colored halos orbiting the element; `turn` is 0..1 around the circle.
 fn ai_glow(turn: f32, strength: f32, dark: bool) -> Vec<BoxShadow> {
-    let (strength, blur) = if dark { (strength, 18.) } else { (strength * LIGHT_GLOW, 12.) };
+    let (strength, blur) = if dark {
+        (strength, 18.)
+    } else {
+        (strength * LIGHT_GLOW, 12.)
+    };
     (0..AI_COLORS.len())
         .map(|ix| {
             let angle = (turn + ix as f32 / AI_COLORS.len() as f32) * std::f32::consts::TAU;
@@ -346,7 +358,10 @@ fn ai_ring(
             )
             .into_any_element()
     } else {
-        outer.bg(ring_a(0.)).shadow(ai_glow(0.125, glow, dark)).into_any_element()
+        outer
+            .bg(ring_a(0.))
+            .shadow(ai_glow(0.125, glow, dark))
+            .into_any_element()
     }
 }
 
@@ -368,7 +383,10 @@ fn disjoint(mut ranges: Vec<RangeHighlight>) -> Vec<RangeHighlight> {
     ranges.sort_by_key(|h| h.range().start);
     let mut out: Vec<RangeHighlight> = Vec::with_capacity(ranges.len());
     for h in ranges {
-        if out.last().is_none_or(|last| h.range().start >= last.range().end) {
+        if out
+            .last()
+            .is_none_or(|last| h.range().start >= last.range().end)
+        {
             out.push(h);
         }
     }
@@ -405,7 +423,10 @@ impl NotasApp {
                 PreviewPiece::Diagram { source } => pieces.push(Piece::Diagram(source)),
             }
         }
-        let diagrams = pieces.iter().filter(|p| matches!(p, Piece::Diagram(_))).count();
+        let diagrams = pieces
+            .iter()
+            .filter(|p| matches!(p, Piece::Diagram(_)))
+            .count();
         self.trim_diagrams(diagrams, cx);
         for (ix, source) in sources.iter().enumerate() {
             match self.reader.states.get(ix) {
@@ -516,7 +537,10 @@ impl NotasApp {
                 if !annotations::starts_in(text.as_str(), quote) {
                     return false;
                 }
-                match annotations::quote_ranges(text.as_str(), quote).into_iter().next() {
+                match annotations::quote_ranges(text.as_str(), quote)
+                    .into_iter()
+                    .next()
+                {
                     Some(range) => state.reveal_range(range, cx).is_ok(),
                     None => false,
                 }
@@ -580,7 +604,9 @@ impl NotasApp {
     }
 
     fn highlight_selection(&mut self, color: Color, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(selection) = self.reader.selection.take() else { return };
+        let Some(selection) = self.reader.selection.take() else {
+            return;
+        };
         self.reader.fresh = Some((selection.quote.clone(), Instant::now()));
         self.edit_annotations(window, cx, |items| {
             items.push(Item::Note(Annotation::highlight(&selection.quote, color)));
@@ -595,7 +621,9 @@ impl NotasApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(selection) = self.reader.selection.take() else { return };
+        let Some(selection) = self.reader.selection.take() else {
+            return;
+        };
         let Some(open) = &self.open else { return };
         let note = Annotation::question(kind, &selection.quote, &question);
         let pending = Pending {
@@ -756,8 +784,13 @@ impl NotasApp {
     /// The size slider moved: resize the text live, and save once released.
     pub(super) fn on_size_slider(&mut self, event: &SliderEvent, cx: &mut Context<Self>) {
         let (SliderEvent::Change(value) | SliderEvent::Release(value)) = event;
-        let SliderValue::Single(size) = *value else { return };
-        let settings = ReaderSettings { size: size.round(), ..self.reader.settings };
+        let SliderValue::Single(size) = *value else {
+            return;
+        };
+        let settings = ReaderSettings {
+            size: size.round(),
+            ..self.reader.settings
+        };
         if matches!(event, SliderEvent::Release(_)) {
             self.set_reader_settings(settings, cx);
         } else {
@@ -773,7 +806,13 @@ impl NotasApp {
         self.reader
             .size_slider
             .update(cx, |s, cx| s.set_value(size, window, cx));
-        self.set_reader_settings(ReaderSettings { size, ..self.reader.settings }, cx);
+        self.set_reader_settings(
+            ReaderSettings {
+                size,
+                ..self.reader.settings
+            },
+            cx,
+        );
     }
 
     pub(super) fn toggle_reader_settings(&mut self, cx: &mut Context<Self>) {
@@ -945,7 +984,11 @@ impl NotasApp {
         self.reader
             .import_input
             .update(cx, |s, cx| s.set_value("", window, cx));
-        self.status = format!("Imported “{}” · {} min read", article.title, article.minutes).into();
+        self.status = format!(
+            "Imported “{}” · {} min read",
+            article.title, article.minutes
+        )
+        .into();
         cx.notify();
     }
 
@@ -998,18 +1041,26 @@ impl NotasApp {
         let mut column = v_flex()
             .relative()
             .w_full()
-            .max_w(px(if margin { width + MARGIN_GAP + MARGIN_WIDTH } else { width }))
+            .max_w(px(if margin {
+                width + MARGIN_GAP + MARGIN_WIDTH
+            } else {
+                width
+            }))
             .mx_auto()
             .gap_3()
             .when(margin, |d| d.pr(px(MARGIN_GAP + MARGIN_WIDTH)))
             // Measured first, so the paragraphs below can be placed relative to it.
-            .child(measure(layout.clone(), |l, b| update(&mut l.column_top, f32::from(b.top()))));
+            .child(measure(layout.clone(), |l, b| {
+                update(&mut l.column_top, f32::from(b.top()))
+            }));
         column = column.child(self.render_summary(cx));
         let mut diagrams = 0;
         for piece in &self.reader.pieces {
             column = match piece {
                 Piece::Text(ix) => {
-                    let Some(state) = self.reader.states.get(*ix) else { continue };
+                    let Some(state) = self.reader.states.get(*ix) else {
+                        continue;
+                    };
                     let link_tx = self.link_tx.clone();
                     let scroll = self.reader.scroll.clone();
                     let block = *ix;
@@ -1039,7 +1090,8 @@ impl NotasApp {
                                 d.child(measure(layout.clone(), move |l, b| {
                                     let top = f32::from(b.top()) - l.column_top;
                                     let bottom = f32::from(b.bottom()) - l.column_top;
-                                    let slot = l.blocks.entry(block).or_insert((f32::NAN, f32::NAN));
+                                    let slot =
+                                        l.blocks.entry(block).or_insert((f32::NAN, f32::NAN));
                                     let moved = !(slot.0 - top).abs().lt(&0.5)
                                         || !(slot.1 - bottom).abs().lt(&0.5);
                                     *slot = (top, bottom);
@@ -1070,7 +1122,9 @@ impl NotasApp {
                 let l = layout.borrow();
                 let mut anchors = Vec::new();
                 for (block, items) in pinned.iter().enumerate() {
-                    let Some(&(top, _)) = l.blocks.get(&block) else { continue };
+                    let Some(&(top, _)) = l.blocks.get(&block) else {
+                        continue;
+                    };
                     for &item in items {
                         let height = l.cards.get(&item).copied().unwrap_or(MARGIN_CARD_GUESS);
                         anchors.push((item, top, height));
@@ -1080,14 +1134,13 @@ impl NotasApp {
                 (anchors, bottom)
             };
             let tops = stack_cards(
-                &anchors.iter().map(|&(_, top, h)| (top, h)).collect::<Vec<_>>(),
+                &anchors
+                    .iter()
+                    .map(|&(_, top, h)| (top, h))
+                    .collect::<Vec<_>>(),
                 MARGIN_STACK_GAP,
             );
-            let mut overlay = div()
-                .absolute()
-                .top_0()
-                .right_0()
-                .w(px(MARGIN_WIDTH));
+            let mut overlay = div().absolute().top_0().right_0().w(px(MARGIN_WIDTH));
             let mut cards_bottom = 0f32;
             for (&(item, _, height), &top) in anchors.iter().zip(&tops) {
                 cards_bottom = cards_bottom.max(top + height);
@@ -1135,7 +1188,9 @@ impl NotasApp {
                 MouseButton::Left,
                 cx.listener(|_, event: &MouseUpEvent, window, cx| {
                     let position = event.position;
-                    cx.defer_in(window, move |this, _, cx| this.capture_selection(position, cx));
+                    cx.defer_in(window, move |this, _, cx| {
+                        this.capture_selection(position, cx)
+                    });
                 }),
             )
             .child(column);
@@ -1209,11 +1264,12 @@ impl NotasApp {
             return div().into_any_element();
         };
         let tint = accent(note);
-        let delete = super::modal::close_button("margin-delete")
-            .on_click(cx.listener(move |this, _, window, cx| {
+        let delete = super::modal::close_button("margin-delete").on_click(cx.listener(
+            move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.delete_annotation(ix, window, cx)
-            }));
+            },
+        ));
         let fade_in = |card: AnyElement| {
             div().child(card).with_animation(
                 ("margin-in", ix),
@@ -1289,7 +1345,11 @@ impl NotasApp {
                 .selectable(true)
                 .text_xs();
             div()
-                .child(if expanded || !long { text } else { text.max_lines(MARGIN_LINES) })
+                .child(if expanded || !long {
+                    text
+                } else {
+                    text.max_lines(MARGIN_LINES)
+                })
                 .with_animation(
                     ("margin-answer-in", ix),
                     Animation::new(Duration::from_millis(450)).with_easing(ease_out_quint()),
@@ -1333,12 +1393,11 @@ impl NotasApp {
             })
             .child(answer)
             .when(long && !pending, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(tint)
-                        .child(if expanded { "Show less" } else { "Show more" }),
-                )
+                d.child(div().text_xs().text_color(tint).child(if expanded {
+                    "Show less"
+                } else {
+                    "Show more"
+                }))
             });
 
         fade_in(ai_ring(
@@ -1390,17 +1449,13 @@ impl NotasApp {
                 0.9,
                 1.,
                 true,
-                v_flex()
-                    .gap_2()
-                    .p_4()
-                    .child(header("Summary"))
-                    .child(
-                        div().text_sm().text_color(theme.muted_foreground).child(
-                            ShimmerText::new("Reading the whole article…")
-                                .id("summary-shimmer")
-                                .highlight_color(tint),
-                        ),
+                v_flex().gap_2().p_4().child(header("Summary")).child(
+                    div().text_sm().text_color(theme.muted_foreground).child(
+                        ShimmerText::new("Reading the whole article…")
+                            .id("summary-shimmer")
+                            .highlight_color(tint),
                     ),
+                ),
             ),
             (Some(summary), false) if !summary.answer.is_empty() => ai_ring(
                 "summary".into(),
@@ -1423,7 +1478,9 @@ impl NotasApp {
                                     .rounded_full()
                                     .icon(IconName::RefreshCw)
                                     .tooltip("Summarize again")
-                                    .on_click(cx.listener(|this, _, window, cx| this.summarize(window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.summarize(window, cx)
+                                    })),
                             )
                             .child(
                                 Button::new("summary-remove")
@@ -1446,7 +1503,8 @@ impl NotasApp {
                             )
                             .with_animation(
                                 "summary-in",
-                                Animation::new(Duration::from_millis(450)).with_easing(ease_out_quint()),
+                                Animation::new(Duration::from_millis(450))
+                                    .with_easing(ease_out_quint()),
                                 |d, t| d.opacity(t),
                             ),
                     ),
@@ -1491,7 +1549,11 @@ impl NotasApp {
             .into_any_element()
     }
 
-    fn render_selection_toolbar(&self, position: Point<Pixels>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_selection_toolbar(
+        &self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let card_bg = self.surface(Surface::List, cx);
         let theme = cx.theme();
         let mut bar = h_flex()
@@ -1511,7 +1573,11 @@ impl NotasApp {
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if self.reader.asking {
             bar = bar
-                .child(Icon::new(IconName::Sparkles).small().text_color(ai_color(2)))
+                .child(
+                    Icon::new(IconName::Sparkles)
+                        .small()
+                        .text_color(ai_color(2)),
+                )
                 .child(
                     div()
                         .w(px(300.))
@@ -1545,40 +1611,58 @@ impl NotasApp {
                 );
             }
             let action = |id: &'static str, icon: IconName, label: &'static str, tint: Hsla| {
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .rounded_full()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(Icon::new(icon).small().text_color(tint))
-                            .child(label),
-                    )
+                Button::new(id).ghost().small().rounded_full().child(
+                    h_flex()
+                        .gap_1()
+                        .child(Icon::new(icon).small().text_color(tint))
+                        .child(label),
+                )
             };
             bar = bar
-                .child(div().w(px(1.)).h(px(16.)).mx_1().rounded_full().bg(theme.border))
                 .child(
-                    action("sel-ask", IconName::MessageSquare, "Ask", hsla(0.60, 0.80, 0.64, 1.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.reader.asking = true;
-                            this.reader
-                                .ask_input
-                                .update(cx, |s, cx| s.focus(window, cx));
-                            cx.notify();
-                        })),
+                    div()
+                        .w(px(1.))
+                        .h(px(16.))
+                        .mx_1()
+                        .rounded_full()
+                        .bg(theme.border),
                 )
                 .child(
-                    action("sel-explain", IconName::Sparkles, "Explain", hsla(0.75, 0.70, 0.70, 1.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.ask_selection(Kind::Explain, String::new(), window, cx)
-                        })),
+                    action(
+                        "sel-ask",
+                        IconName::MessageSquare,
+                        "Ask",
+                        hsla(0.60, 0.80, 0.64, 1.),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.reader.asking = true;
+                        this.reader
+                            .ask_input
+                            .update(cx, |s, cx| s.focus(window, cx));
+                        cx.notify();
+                    })),
                 )
                 .child(
-                    action("sel-define", IconName::BookA, "Define", hsla(0.47, 0.62, 0.52, 1.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.ask_selection(Kind::Define, String::new(), window, cx)
-                        })),
+                    action(
+                        "sel-explain",
+                        IconName::Sparkles,
+                        "Explain",
+                        hsla(0.75, 0.70, 0.70, 1.),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.ask_selection(Kind::Explain, String::new(), window, cx)
+                    })),
+                )
+                .child(
+                    action(
+                        "sel-define",
+                        IconName::BookA,
+                        "Define",
+                        hsla(0.47, 0.62, 0.52, 1.),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.ask_selection(Kind::Define, String::new(), window, cx)
+                    })),
                 )
                 .child(
                     Button::new("sel-copy")
@@ -1726,13 +1810,11 @@ impl NotasApp {
                     card,
                 )
             };
-            cards = cards.child(
-                div().child(card).with_animation(
-                    ("card-in", ix),
-                    Animation::new(CARD_IN).with_easing(delayed(delay)),
-                    |d, t| d.opacity(t).mt(px(10. * (1. - t))),
-                ),
-            );
+            cards = cards.child(div().child(card).with_animation(
+                ("card-in", ix),
+                Animation::new(CARD_IN).with_easing(delayed(delay)),
+                |d, t| d.opacity(t).mt(px(10. * (1. - t))),
+            ));
         }
         if shown == 0 {
             cards = cards.child(
@@ -1754,67 +1836,75 @@ impl NotasApp {
         }
 
         // A floating rounded panel, inset from the window edges.
-        div().h_full().pr(px(PANEL_INSET)).py(px(PANEL_INSET)).child(
-            v_flex()
-                .w(px(PANEL_WIDTH))
-                .h_full()
-                .rounded_xl()
-                .border_1()
-                .border_color(theme.border.opacity(0.5))
-                .bg(self.surface(Surface::List, cx))
-                .text_color(theme.foreground)
-                .shadow_lg()
-                .overflow_hidden()
-                .child(
-                    h_flex()
-                        .px_4()
-                        .pt_4()
-                        .gap_2()
-                        .items_start()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .gap_2()
-                                .child(div().text_base().font_semibold().child("Notebook"))
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .child(count_pill(
-                                            questions,
-                                            "question",
-                                            "questions",
-                                            hsla(0.75, 0.70, 0.70, 1.),
-                                        ))
-                                        .child(count_pill(
-                                            highlights,
-                                            "highlight",
-                                            "highlights",
-                                            solid_color(Color::Yellow),
-                                        )),
-                                ),
-                        )
-                        .child(
-                            Button::new("panel-close")
-                                .ghost()
-                                .xsmall()
-                                .rounded_full()
-                                .icon(IconName::X)
-                                .tooltip("Hide notebook")
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_notebook_panel(cx))),
-                        ),
-                )
-                .child(div().px_4().py_3().child(tabs))
-                .child(
-                    div()
-                        .id("notebook-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .px_3()
-                        .pb_4()
-                        .child(cards),
-                ),
-        )
+        div()
+            .h_full()
+            .pr(px(PANEL_INSET))
+            .py(px(PANEL_INSET))
+            .child(
+                v_flex()
+                    .w(px(PANEL_WIDTH))
+                    .h_full()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.border.opacity(0.5))
+                    .bg(self.surface(Surface::List, cx))
+                    .text_color(theme.foreground)
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .px_4()
+                            .pt_4()
+                            .gap_2()
+                            .items_start()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .gap_2()
+                                    .child(div().text_base().font_semibold().child("Notebook"))
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .child(count_pill(
+                                                questions,
+                                                "question",
+                                                "questions",
+                                                hsla(0.75, 0.70, 0.70, 1.),
+                                            ))
+                                            .child(count_pill(
+                                                highlights,
+                                                "highlight",
+                                                "highlights",
+                                                solid_color(Color::Yellow),
+                                            )),
+                                    ),
+                            )
+                            .child(
+                                Button::new("panel-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .rounded_full()
+                                    .icon(IconName::X)
+                                    .tooltip("Hide notebook")
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.toggle_notebook_panel(cx)
+                                        }),
+                                    ),
+                            ),
+                    )
+                    .child(div().px_4().py_3().child(tabs))
+                    .child(
+                        div()
+                            .id("notebook-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px_3()
+                            .pb_4()
+                            .child(cards),
+                    ),
+            )
     }
 
     fn render_card(
@@ -1914,7 +2004,14 @@ impl NotasApp {
                 h_flex()
                     .gap_2()
                     .items_start()
-                    .child(div().w(px(3.)).h_full().min_h(px(16.)).rounded_full().bg(tint))
+                    .child(
+                        div()
+                            .w(px(3.))
+                            .h_full()
+                            .min_h(px(16.))
+                            .rounded_full()
+                            .bg(tint),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -2012,9 +2109,9 @@ impl NotasApp {
                                 .hover(|d| d.text_color(theme.foreground))
                         })
                         .child(name)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_reader_settings(update, cx)
-                        })),
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.set_reader_settings(update, cx)),
+                        ),
                 );
             }
             row
@@ -2036,8 +2133,18 @@ impl NotasApp {
                 .font_family("Charter")
                 .text_lg()
                 .child("Aa");
-            let update = ReaderSettings { theme: value, ..current };
-            themes = themes.child(tile(("reader-theme", ix), name, preview, current.theme == value, update, cx));
+            let update = ReaderSettings {
+                theme: value,
+                ..current
+            };
+            themes = themes.child(tile(
+                ("reader-theme", ix),
+                name,
+                preview,
+                current.theme == value,
+                update,
+                cx,
+            ));
         }
 
         let mut fonts = h_flex().gap_2();
@@ -2055,8 +2162,18 @@ impl NotasApp {
                 .font_family(family)
                 .text_xl()
                 .child("Ag");
-            let update = ReaderSettings { font: value, ..current };
-            fonts = fonts.child(tile(("reader-font", ix), name, preview, current.font == value, update, cx));
+            let update = ReaderSettings {
+                font: value,
+                ..current
+            };
+            fonts = fonts.child(tile(
+                ("reader-font", ix),
+                name,
+                preview,
+                current.font == value,
+                update,
+                cx,
+            ));
         }
 
         let size = h_flex()
@@ -2098,7 +2215,16 @@ impl NotasApp {
                 (ReaderWidth::Wide, "Wide"),
             ]
             .into_iter()
-            .map(|(v, n)| (n, current.width == v, ReaderSettings { width: v, ..current }))
+            .map(|(v, n)| {
+                (
+                    n,
+                    current.width == v,
+                    ReaderSettings {
+                        width: v,
+                        ..current
+                    },
+                )
+            })
             .collect(),
             cx,
         );
@@ -2110,7 +2236,16 @@ impl NotasApp {
                 (ReaderSpacing::Airy, "Airy"),
             ]
             .into_iter()
-            .map(|(v, n)| (n, current.spacing == v, ReaderSettings { spacing: v, ..current }))
+            .map(|(v, n)| {
+                (
+                    n,
+                    current.spacing == v,
+                    ReaderSettings {
+                        spacing: v,
+                        ..current
+                    },
+                )
+            })
             .collect(),
             cx,
         );
@@ -2143,8 +2278,9 @@ impl NotasApp {
                 h_flex()
                     .child(div().flex_1().text_base().font_semibold().child("Reading"))
                     .child(
-                        super::modal::close_button("reader-settings-close")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_reader_settings(cx))),
+                        super::modal::close_button("reader-settings-close").on_click(
+                            cx.listener(|this, _, _, cx| this.toggle_reader_settings(cx)),
+                        ),
                     ),
             )
             .child(section("Theme", themes.into_any_element()))
@@ -2155,7 +2291,10 @@ impl NotasApp {
             .with_spring(
                 "settings-motion",
                 super::modal::popup_spring(self.reader.settings_popup.shown()),
-                |d, phase| d.opacity(phase.0.clamp(0., 1.)).mt(px(-6. * (1. - phase.0))),
+                |d, phase| {
+                    d.opacity(phase.0.clamp(0., 1.))
+                        .mt(px(-6. * (1. - phase.0)))
+                },
             )
     }
 
@@ -2164,87 +2303,92 @@ impl NotasApp {
         let busy = self.reader.importing;
         let tint = super::modal::TINT_BLUE;
         let shown = self.reader.import.shown();
-        super::modal::backdrop_motion("import-motion", shown, super::modal::modal_backdrop("import-backdrop")
-            .on_click(cx.listener(|this, _, _, cx| this.close_import(cx)))
-            .child(super::modal::card_motion("import-card-motion", shown,
-                self.modal_card("import-card", 520., cx)
-                    .child(super::modal::modal_header(
-                        IconName::Link,
-                        tint,
-                        "Import article",
-                        Some(
-                            "Paste a link. Notas saves a clean, readable copy as a new note, \
+        super::modal::backdrop_motion(
+            "import-motion",
+            shown,
+            super::modal::modal_backdrop("import-backdrop")
+                .on_click(cx.listener(|this, _, _, cx| this.close_import(cx)))
+                .child(super::modal::card_motion(
+                    "import-card-motion",
+                    shown,
+                    self.modal_card("import-card", 520., cx)
+                        .child(super::modal::modal_header(
+                            IconName::Link,
+                            tint,
+                            "Import article",
+                            Some(
+                                "Paste a link. Notas saves a clean, readable copy as a new note, \
                              ready for highlights and questions."
-                                .into(),
-                        ),
-                        Some(
-                            super::modal::close_button("import-close")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.close_import(cx))),
-                        ),
-                        &theme,
-                    ))
-                    // The link field wears the AI ring like Summarize and Ask:
-                    // still while you paste, turning while the article downloads.
-                    .child(ai_ring(
-                        "import-field".into(),
-                        cx.theme().is_dark(),
-                        px(999.),
-                        self.surface(Surface::List, cx),
-                        // A faint halo: a text field should hint, not shine.
-                        if busy { 0.35 } else { 0.15 },
-                        0.75,
-                        busy,
-                        h_flex()
-                            .gap_2()
-                            .pl_4()
-                            .pr_2()
-                            .py_1()
-                            .child(Icon::new(IconName::Link).small().text_color(ai_color(3)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.reader.import_input).appearance(false)),
+                                    .into(),
                             ),
-                    ))
-                    .when_some(self.reader.import_error.clone(), |d, error| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .rounded_lg()
-                                .bg(theme.danger.opacity(0.12))
-                                .text_sm()
-                                .text_color(theme.danger)
-                                .child(error),
-                        )
-                    })
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                Button::new("import-cancel")
-                                    .ghost()
-                                    .rounded_full()
-                                    .label("Cancel")
+                            Some(
+                                super::modal::close_button("import-close")
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| this.close_import(cx))),
-                            )
-                            .child(
-                                Button::new("import-go")
-                                    .primary()
-                                    .rounded_full()
-                                    .label(if busy { "Importing…" } else { "Import" })
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.submit_import(window, cx)
-                                    })),
                             ),
-                    ),
-                16.,
-            )))
+                            &theme,
+                        ))
+                        // The link field wears the AI ring like Summarize and Ask:
+                        // still while you paste, turning while the article downloads.
+                        .child(ai_ring(
+                            "import-field".into(),
+                            cx.theme().is_dark(),
+                            px(999.),
+                            self.surface(Surface::List, cx),
+                            // A faint halo: a text field should hint, not shine.
+                            if busy { 0.35 } else { 0.15 },
+                            0.75,
+                            busy,
+                            h_flex()
+                                .gap_2()
+                                .pl_4()
+                                .pr_2()
+                                .py_1()
+                                .child(Icon::new(IconName::Link).small().text_color(ai_color(3)))
+                                .child(div().flex_1().min_w_0().child(
+                                    Input::new(&self.reader.import_input).appearance(false),
+                                )),
+                        ))
+                        .when_some(self.reader.import_error.clone(), |d, error| {
+                            d.child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_lg()
+                                    .bg(theme.danger.opacity(0.12))
+                                    .text_sm()
+                                    .text_color(theme.danger)
+                                    .child(error),
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .justify_end()
+                                .child(
+                                    Button::new("import-cancel")
+                                        .ghost()
+                                        .rounded_full()
+                                        .label("Cancel")
+                                        .disabled(busy)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.close_import(cx)),
+                                        ),
+                                )
+                                .child(
+                                    Button::new("import-go")
+                                        .primary()
+                                        .rounded_full()
+                                        .label(if busy { "Importing…" } else { "Import" })
+                                        .disabled(busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit_import(window, cx)
+                                        })),
+                                ),
+                        ),
+                    16.,
+                )),
+        )
     }
 }
 
@@ -2313,8 +2457,14 @@ mod tests {
         assert_eq!(start.len(), 4);
         // A quarter turn moves each halo to where the next one was.
         let close = |a: f32, b: f32| (a - b).abs() < 0.01;
-        assert!(close(f32::from(quarter[0].offset.x), f32::from(start[1].offset.x)));
-        assert!(close(f32::from(quarter[0].offset.y), f32::from(start[1].offset.y)));
+        assert!(close(
+            f32::from(quarter[0].offset.x),
+            f32::from(start[1].offset.x)
+        ));
+        assert!(close(
+            f32::from(quarter[0].offset.y),
+            f32::from(start[1].offset.y)
+        ));
         assert!(ai_glow(0., 0., true).iter().all(|s| s.color.a == 0.));
         // Light mode glows less.
         assert!(ai_glow(0., 1., false)[0].color.a < start[0].color.a);
@@ -2332,7 +2482,10 @@ mod tests {
         // Far apart: each at its paragraph.
         assert_eq!(stack_cards(&[(0., 100.), (400., 80.)], 10.), vec![0., 400.]);
         // A tall card pushes the next one down instead of overlapping it.
-        assert_eq!(stack_cards(&[(0., 300.), (120., 80.), (130., 50.)], 10.), vec![0., 310., 400.]);
+        assert_eq!(
+            stack_cards(&[(0., 300.), (120., 80.), (130., 50.)], 10.),
+            vec![0., 310., 400.]
+        );
         assert!(stack_cards(&[], 10.).is_empty());
     }
 }

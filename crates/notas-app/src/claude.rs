@@ -153,23 +153,37 @@ pub fn ask(request: &Request) -> Result<String> {
         std::thread::sleep(Duration::from_millis(100));
     }
     let output = child.wait_with_output()?;
-    parse_reply(&String::from_utf8_lossy(&output.stdout))
-        .or_else(|err| match String::from_utf8_lossy(&output.stderr).trim() {
+    parse_reply(&String::from_utf8_lossy(&output.stdout)).or_else(|err| {
+        match String::from_utf8_lossy(&output.stderr).trim() {
             "" => Err(err),
             stderr => bail!("{stderr}"),
-        })
+        }
+    })
 }
 
 /// Reads the CLI's `--output-format json` reply.
 fn parse_reply(stdout: &str) -> Result<String> {
-    let value: serde_json::Value = serde_json::from_str(stdout.trim())
-        .context("Claude Code returned an unexpected reply")?;
-    let result = value["result"].as_str().unwrap_or_default().trim().to_string();
+    let value: serde_json::Value =
+        serde_json::from_str(stdout.trim()).context("Claude Code returned an unexpected reply")?;
+    let result = value["result"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if value["is_error"].as_bool().unwrap_or(false) {
         if result.contains("/login") || result.to_lowercase().contains("not logged in") {
-            bail!("Claude Code is not signed in. Run `claude` in a terminal and sign in, then try again.");
+            bail!(
+                "Claude Code is not signed in. Run `claude` in a terminal and sign in, then try again."
+            );
         }
-        bail!("{}", if result.is_empty() { "Claude Code reported an error" } else { &result });
+        bail!(
+            "{}",
+            if result.is_empty() {
+                "Claude Code reported an error"
+            } else {
+                &result
+            }
+        );
     }
     if result.is_empty() {
         bail!("Claude returned an empty answer");
@@ -195,10 +209,17 @@ mod tests {
     fn prompts_carry_the_task_passage_and_context() {
         let ask = prompt(&request(Kind::Ask, "Why does this matter?"));
         assert!(ask.contains("\"Rewriting Bun in Rust\""));
-        assert!(ask.contains("Answer this question about the highlighted passage: Why does this matter?"));
+        assert!(
+            ask.contains(
+                "Answer this question about the highlighted passage: Why does this matter?"
+            )
+        );
         assert!(ask.contains("<highlighted_passage>\nuse-after-free\n</highlighted_passage>"));
         assert!(ask.contains("a use-after-free in node:zlib"));
-        assert!(prompt(&request(Kind::Explain, "")).contains("Explain what the highlighted passage means"));
+        assert!(
+            prompt(&request(Kind::Explain, ""))
+                .contains("Explain what the highlighted passage means")
+        );
         assert!(prompt(&request(Kind::Define, "")).contains("Define the highlighted word"));
         let summary = prompt(&request(Kind::Summary, ""));
         assert!(summary.contains("Summarize it."));
@@ -221,7 +242,12 @@ mod tests {
         let ok = r#"{"type":"result","is_error":false,"result":"  It frees memory early.  "}"#;
         assert_eq!(parse_reply(ok).unwrap(), "It frees memory early.");
         let logged_out = r#"{"is_error":true,"result":"Not logged in · Please run /login"}"#;
-        assert!(parse_reply(logged_out).unwrap_err().to_string().contains("not signed in"));
+        assert!(
+            parse_reply(logged_out)
+                .unwrap_err()
+                .to_string()
+                .contains("not signed in")
+        );
         assert!(parse_reply("garbage").is_err());
         assert!(parse_reply(r#"{"is_error":false,"result":""}"#).is_err());
     }
@@ -238,7 +264,8 @@ mod tests {
     #[test]
     #[ignore]
     fn summarizes_an_article() {
-        let article = crate::article::fetch("https://simonwillison.net/2024/Dec/31/llms-in-2024/").unwrap();
+        let article =
+            crate::article::fetch("https://simonwillison.net/2024/Dec/31/llms-in-2024/").unwrap();
         let summary = ask(&Request {
             kind: Kind::Summary,
             title: &article.title,

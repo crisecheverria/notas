@@ -273,7 +273,11 @@ fn render_item(item: &Item) -> String {
         Kind::Highlight => note.color.name().to_string(),
         _ => note.question.clone(),
     };
-    let mut lines = vec![format!("> [!{}] {header}", note.kind.tag()).trim_end().to_string()];
+    let mut lines = vec![
+        format!("> [!{}] {header}", note.kind.tag())
+            .trim_end()
+            .to_string(),
+    ];
     for line in note.quote.lines() {
         lines.push(format!("> > {line}").trim_end().to_string());
     }
@@ -385,8 +389,14 @@ My own note about the article.\n";
 
     #[test]
     fn adding_the_first_annotation_creates_the_section() {
-        let body = join("Text", &[Item::Note(Annotation::highlight("Text", Color::Yellow))]);
-        assert_eq!(body, "Text\n\n## Annotations\n\n> [!highlight] yellow\n> > Text\n");
+        let body = join(
+            "Text",
+            &[Item::Note(Annotation::highlight("Text", Color::Yellow))],
+        );
+        assert_eq!(
+            body,
+            "Text\n\n## Annotations\n\n> [!highlight] yellow\n> > Text\n"
+        );
     }
 
     #[test]
@@ -408,10 +418,22 @@ My own note about the article.\n";
     #[test]
     fn summaries_have_no_passage() {
         let note = Annotation::question(Kind::Summary, "", "");
-        let body = join("T", &[Item::Note(Annotation { answer: "Short.\n\n- Claim".into(), ..note.clone() })]);
-        assert_eq!(body, "T\n\n## Annotations\n\n> [!summary]\n>\n> Short.\n>\n> - Claim\n");
+        let body = join(
+            "T",
+            &[Item::Note(Annotation {
+                answer: "Short.\n\n- Claim".into(),
+                ..note.clone()
+            })],
+        );
+        assert_eq!(
+            body,
+            "T\n\n## Annotations\n\n> [!summary]\n>\n> Short.\n>\n> - Claim\n"
+        );
         let (_, items) = split(&body);
-        assert_eq!(summary(&items).map(|s| s.answer.as_str()), Some("Short.\n\n- Claim"));
+        assert_eq!(
+            summary(&items).map(|s| s.answer.as_str()),
+            Some("Short.\n\n- Claim")
+        );
         // A pending summary, with no answer yet, still round-trips.
         let pending = join("T", &[Item::Note(note.clone())]);
         assert_eq!(split(&pending).1, vec![Item::Note(note)]);

@@ -133,7 +133,12 @@ impl ZoomView {
         };
         let (x, width) = axis(self.x, self.viewport.0, self.content.0);
         let (y, height) = axis(self.y, self.viewport.1, self.content.1);
-        Rect { x, y, width, height }
+        Rect {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 }
 

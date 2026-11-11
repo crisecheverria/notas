@@ -354,7 +354,11 @@ impl Vim {
         let found = if forward {
             starts.iter().find(|&&i| i > self.head).or(starts.first())
         } else {
-            starts.iter().rev().find(|&&i| i < self.head).or(starts.last())
+            starts
+                .iter()
+                .rev()
+                .find(|&&i| i < self.head)
+                .or(starts.last())
         };
         if let Some(&at) = found {
             self.head = at;
@@ -1760,10 +1764,22 @@ mod tests {
 
     #[test]
     fn search_and_repeat() {
-        assert_eq!(run("|foo bar foo baz foo", "/foo\r"), "foo bar |foo baz foo");
-        assert_eq!(run("|foo bar foo baz foo", "/foo\rn"), "foo bar foo baz |foo");
-        assert_eq!(run("|foo bar foo baz foo", "/foo\rnn"), "|foo bar foo baz foo");
-        assert_eq!(run("|foo bar foo baz foo", "/foo\rnN"), "foo bar |foo baz foo");
+        assert_eq!(
+            run("|foo bar foo baz foo", "/foo\r"),
+            "foo bar |foo baz foo"
+        );
+        assert_eq!(
+            run("|foo bar foo baz foo", "/foo\rn"),
+            "foo bar foo baz |foo"
+        );
+        assert_eq!(
+            run("|foo bar foo baz foo", "/foo\rnn"),
+            "|foo bar foo baz foo"
+        );
+        assert_eq!(
+            run("|foo bar foo baz foo", "/foo\rnN"),
+            "foo bar |foo baz foo"
+        );
         assert_eq!(run("foo |bar", "/FOO\r"), "foo |bar");
         assert_eq!(run("Foo |bar", "/Foo\r"), "|Foo bar");
         assert_eq!(run("foo |bar", "/foo\r"), "|foo bar");

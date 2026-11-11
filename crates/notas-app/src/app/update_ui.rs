@@ -189,12 +189,10 @@ impl NotasApp {
                     );
                 }
                 if !can_install {
-                    body = body.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("This build is not an installed app, so it cannot update itself."),
-                    );
+                    body =
+                        body.child(div().text_xs().text_color(theme.muted_foreground).child(
+                            "This build is not an installed app, so it cannot update itself.",
+                        ));
                 }
                 let page = release.page_url.clone();
                 actions = actions.child(
@@ -224,11 +222,7 @@ impl NotasApp {
                 ));
             }
             Some(UpdateState::Failed(message)) => {
-                body = body.child(
-                    div()
-                        .text_color(theme.danger)
-                        .child(message.clone()),
-                );
+                body = body.child(div().text_color(theme.danger).child(message.clone()));
                 actions = actions.child(
                     Button::new("update-retry")
                         .ghost()
@@ -259,24 +253,31 @@ impl NotasApp {
         };
         let can_close = !matches!(state, Some(UpdateState::Downloading(_)));
         let shown = self.update_popup.shown();
-        super::modal::backdrop_motion("update-motion", shown, super::modal::modal_backdrop("update-backdrop")
-            .on_click(cx.listener(|this, _, _, cx| this.close_update_panel(cx)))
-            .child(super::modal::card_motion("update-card-motion", shown,
-                self.modal_card("update-card", 460., cx)
-                    .child(super::modal::modal_header(
-                        icon.0,
-                        icon.1,
-                        title,
-                        None,
-                        can_close.then(|| {
-                            super::modal::close_button("update-x").on_click(
-                                cx.listener(|this, _, _, cx| this.close_update_panel(cx)),
-                            )
-                        }),
-                        &theme,
-                    ))
-                    .child(div().text_sm().child(body))
-                    .child(actions), 16.),
-            ))
+        super::modal::backdrop_motion(
+            "update-motion",
+            shown,
+            super::modal::modal_backdrop("update-backdrop")
+                .on_click(cx.listener(|this, _, _, cx| this.close_update_panel(cx)))
+                .child(super::modal::card_motion(
+                    "update-card-motion",
+                    shown,
+                    self.modal_card("update-card", 460., cx)
+                        .child(super::modal::modal_header(
+                            icon.0,
+                            icon.1,
+                            title,
+                            None,
+                            can_close.then(|| {
+                                super::modal::close_button("update-x").on_click(
+                                    cx.listener(|this, _, _, cx| this.close_update_panel(cx)),
+                                )
+                            }),
+                            &theme,
+                        ))
+                        .child(div().text_sm().child(body))
+                        .child(actions),
+                    16.,
+                )),
+        )
     }
 }

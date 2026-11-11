@@ -70,9 +70,24 @@ pub(super) fn card_motion(
 }
 
 /// Accent colors for popup icons.
-pub(super) const TINT_BLUE: Hsla = Hsla { h: 0.58, s: 0.85, l: 0.66, a: 1. };
-pub(super) const TINT_GREEN: Hsla = Hsla { h: 0.38, s: 0.60, l: 0.52, a: 1. };
-pub(super) const TINT_ORANGE: Hsla = Hsla { h: 0.07, s: 0.90, l: 0.62, a: 1. };
+pub(super) const TINT_BLUE: Hsla = Hsla {
+    h: 0.58,
+    s: 0.85,
+    l: 0.66,
+    a: 1.,
+};
+pub(super) const TINT_GREEN: Hsla = Hsla {
+    h: 0.38,
+    s: 0.60,
+    l: 0.52,
+    a: 1.,
+};
+pub(super) const TINT_ORANGE: Hsla = Hsla {
+    h: 0.07,
+    s: 0.90,
+    l: 0.62,
+    a: 1.,
+};
 
 /// Background and text of a colored pill. Bright accent text glares on a
 /// light surface, so light mode uses a deeper shade of the same hue.
@@ -80,7 +95,10 @@ pub(super) fn pill_colors(tint: Hsla, dark: bool) -> (Hsla, Hsla) {
     if dark {
         (tint.opacity(0.18), tint)
     } else {
-        (tint.opacity(0.12), hsla(tint.h, (tint.s * 0.75).min(1.), 0.36, 1.))
+        (
+            tint.opacity(0.12),
+            hsla(tint.h, (tint.s * 0.75).min(1.), 0.36, 1.),
+        )
     }
 }
 
@@ -112,7 +130,11 @@ pub(super) fn modal_backdrop(id: &'static str) -> Stateful<Div> {
 
 /// A round close button for modal headers.
 pub(super) fn close_button(id: &'static str) -> Button {
-    Button::new(id).ghost().xsmall().rounded_full().icon(IconName::X)
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .rounded_full()
+        .icon(IconName::X)
 }
 
 /// Icon badge, title, optional subtitle and an optional close button.

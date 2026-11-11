@@ -85,7 +85,9 @@ impl NotasApp {
                 .background_spawn(async move { draw_base(&source, &palette, &renderer) })
                 .await;
             this.update(cx, |this, cx| {
-                let Some(viewer) = &mut this.diagram_viewer else { return };
+                let Some(viewer) = &mut this.diagram_viewer else {
+                    return;
+                };
                 match loaded {
                     Ok(loaded) => {
                         viewer.view = Some(ZoomView::new(loaded.width, loaded.height));
@@ -147,7 +149,9 @@ impl NotasApp {
     }
 
     fn schedule_tile(&mut self, cx: &mut Context<Self>) {
-        let Some(viewer) = &mut self.diagram_viewer else { return };
+        let Some(viewer) = &mut self.diagram_viewer else {
+            return;
+        };
         let (Some(view), Some(loaded)) = (&viewer.view, &viewer.loaded) else {
             return;
         };
@@ -181,8 +185,14 @@ impl NotasApp {
                 .await;
             let Some(image) = image else { return };
             this.update(cx, |this, cx| {
-                let Some(viewer) = &mut this.diagram_viewer else { return };
-                let tile = Tile { image, region, scale };
+                let Some(viewer) = &mut this.diagram_viewer else {
+                    return;
+                };
+                let tile = Tile {
+                    image,
+                    region,
+                    scale,
+                };
                 if let Some(old) = viewer.tile.replace(tile) {
                     release_image(old.image, cx);
                 }
@@ -219,7 +229,9 @@ impl NotasApp {
     }
 
     fn on_viewer_scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
-        let Some(viewer) = &self.diagram_viewer else { return };
+        let Some(viewer) = &self.diagram_viewer else {
+            return;
+        };
         let at = viewer.local(event.position);
         let held = event.modifiers.platform || event.modifiers.control;
         match event.delta {
@@ -238,7 +250,9 @@ impl NotasApp {
     }
 
     fn on_viewer_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(viewer) = &mut self.diagram_viewer else { return };
+        let Some(viewer) = &mut self.diagram_viewer else {
+            return;
+        };
         let Some(last) = viewer.dragging else { return };
         // The button may have been released outside the window.
         if !event.dragging() {
@@ -310,14 +324,15 @@ impl NotasApp {
             }
         }
 
-        let zoom_button = |id: &'static str, icon: IconName, factor: f32, cx: &mut Context<Self>| {
-            Button::new(id)
-                .ghost()
-                .xsmall()
-                .icon(icon)
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let zoom_button = |id: &'static str,
+                           icon: IconName,
+                           factor: f32,
+                           cx: &mut Context<Self>| {
+            Button::new(id).ghost().xsmall().icon(icon).on_click(
+                cx.listener(move |this, _, _, cx| {
                     this.change_view(|v| v.zoom_at_center(factor), cx)
-                }))
+                }),
+            )
         };
         let percent = viewer
             .view
@@ -345,7 +360,12 @@ impl NotasApp {
                     .text_color(theme.muted_foreground)
                     .child("Pinch or ⌘-scroll to zoom · drag to pan · esc to close"),
             )
-            .child(zoom_button("diagram-zoom-out", IconName::Minus, 1. / BUTTON_ZOOM, cx))
+            .child(zoom_button(
+                "diagram-zoom-out",
+                IconName::Minus,
+                1. / BUTTON_ZOOM,
+                cx,
+            ))
             .child(
                 div()
                     .w(px(44.))
@@ -353,7 +373,12 @@ impl NotasApp {
                     .justify_center()
                     .child(SharedString::from(percent)),
             )
-            .child(zoom_button("diagram-zoom-in", IconName::Plus, BUTTON_ZOOM, cx))
+            .child(zoom_button(
+                "diagram-zoom-in",
+                IconName::Plus,
+                BUTTON_ZOOM,
+                cx,
+            ))
             .child(
                 Button::new("diagram-fit")
                     .ghost()
@@ -361,9 +386,10 @@ impl NotasApp {
                     .label("Fit")
                     .on_click(cx.listener(|this, _, _, cx| this.change_view(ZoomView::fit, cx))),
             )
-            .child(modal::close_button("diagram-viewer-close").on_click(cx.listener(
-                |this, _, _, cx| this.close_diagram_viewer(cx),
-            )));
+            .child(
+                modal::close_button("diagram-viewer-close")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_diagram_viewer(cx))),
+            );
 
         let surface = div()
             .id("diagram-viewer")
@@ -382,7 +408,9 @@ impl NotasApp {
             })
             .on_scroll_wheel(cx.listener(|this, event, _, cx| this.on_viewer_scroll(event, cx)))
             .on_pinch(cx.listener(|this, event: &PinchEvent, _, cx| {
-                let Some(viewer) = &this.diagram_viewer else { return };
+                let Some(viewer) = &this.diagram_viewer else {
+                    return;
+                };
                 let at = viewer.local(event.position);
                 this.change_view(|v| v.zoom_at(at, 1. + event.delta), cx);
             }))
@@ -409,7 +437,9 @@ impl NotasApp {
                 if event.click_count() != 2 {
                     return;
                 }
-                let Some(viewer) = &this.diagram_viewer else { return };
+                let Some(viewer) = &this.diagram_viewer else {
+                    return;
+                };
                 let at = viewer.local(event.position());
                 let fitted = viewer.view.as_ref().is_some_and(ZoomView::is_fitted);
                 this.change_view(
@@ -434,8 +464,6 @@ impl NotasApp {
                     .child(error)
             }))
             .child(toolbar);
-        Some(
-            modal::backdrop_motion("diagram-viewer-motion", shown, surface).into_any_element(),
-        )
+        Some(modal::backdrop_motion("diagram-viewer-motion", shown, surface).into_any_element())
     }
 }

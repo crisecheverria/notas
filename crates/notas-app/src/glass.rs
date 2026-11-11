@@ -83,8 +83,7 @@ mod imp {
         let view: &NSView = unsafe { handle.ns_view.cast::<NSView>().as_ref() };
         // SAFETY: plain property read on a live view, main thread.
         let superview = unsafe { view.superview() };
-        let Some(parent) = superview.or_else(|| view.window().and_then(|w| w.contentView()))
-        else {
+        let Some(parent) = superview.or_else(|| view.window().and_then(|w| w.contentView())) else {
             eprintln!("glass: no parent view");
             return false;
         };
@@ -108,7 +107,13 @@ mod imp {
             Some(&backing),
         );
 
-        PANEL.with(|p| *p.borrow_mut() = Some(Panel { backing, glass, parent }));
+        PANEL.with(|p| {
+            *p.borrow_mut() = Some(Panel {
+                backing,
+                glass,
+                parent,
+            })
+        });
         window.set_background_appearance(WindowBackgroundAppearance::Transparent);
         true
     }
@@ -122,7 +127,8 @@ mod imp {
             let frame = NSRect::new(
                 NSPoint::new(
                     f32::from(bounds.origin.x) as f64,
-                    parent_height - (f32::from(bounds.origin.y) + f32::from(bounds.size.height)) as f64,
+                    parent_height
+                        - (f32::from(bounds.origin.y) + f32::from(bounds.size.height)) as f64,
                 ),
                 NSSize::new(
                     f32::from(bounds.size.width) as f64,
@@ -134,7 +140,9 @@ mod imp {
                 ((chrome >> 8) & 0xff) as f64 / 255.0,
                 (chrome & 0xff) as f64 / 255.0,
             );
-            panel.backing.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0));
+            panel
+                .backing
+                .setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0));
             panel.backing.setFrame(frame);
             panel.glass.setFrame(frame);
             panel.backing.setHidden(false);

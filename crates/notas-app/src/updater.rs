@@ -71,7 +71,11 @@ pub fn parse_release(json: &str) -> Result<Release> {
         .with_context(|| format!("release {tag} has no {DMG_NAME}"))?;
     Ok(Release {
         version: tag.trim_start_matches('v').to_string(),
-        notes: value["body"].as_str().unwrap_or_default().trim().to_string(),
+        notes: value["body"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
         dmg_url: dmg_url.to_string(),
         page_url: value["html_url"]
             .as_str()
@@ -126,7 +130,10 @@ pub fn current_bundle() -> Option<PathBuf> {
 }
 
 fn team_id(app: &Path) -> Option<String> {
-    let out = run(Command::new("/usr/bin/codesign").args(["-dv", "--verbose=2"]).arg(app)).ok()?;
+    let out = run(Command::new("/usr/bin/codesign")
+        .args(["-dv", "--verbose=2"])
+        .arg(app))
+    .ok()?;
     out.lines()
         .find_map(|line| line.strip_prefix("TeamIdentifier="))
         .map(str::trim)
@@ -146,8 +153,8 @@ fn can_write_beside(app: &Path) -> bool {
 
 /// Downloads the release DMG, copies the app out and verifies it.
 pub fn download(release: &Release) -> Result<Staged> {
-    let bundle = current_bundle()
-        .context("this build is not an app bundle, so it cannot update itself")?;
+    let bundle =
+        current_bundle().context("this build is not an app bundle, so it cannot update itself")?;
     if !can_write_beside(&bundle) {
         bail!(
             "Notas cannot write to {}. Download the update and drag it to Applications instead.",
@@ -176,15 +183,26 @@ fn stage(release: &Release, bundle: &Path, stage_dir: &Path) -> Result<Staged> {
     let mount = stage_dir.join("mount");
     std::fs::create_dir_all(&mount)?;
     run(Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
+        .args([
+            "attach",
+            "-nobrowse",
+            "-readonly",
+            "-noautoopen",
+            "-mountpoint",
+        ])
         .arg(&mount)
         .arg(&dmg))
     .context("could not open the downloaded disk image")?;
 
     let app = stage_dir.join("Notas.app");
-    let copied = run(Command::new("/usr/bin/ditto").arg(mount.join("Notas.app")).arg(&app));
+    let copied = run(Command::new("/usr/bin/ditto")
+        .arg(mount.join("Notas.app"))
+        .arg(&app));
     // Always detach, even when the copy failed.
-    run(Command::new("/usr/bin/hdiutil").args(["detach", "-force"]).arg(&mount)).ok();
+    run(Command::new("/usr/bin/hdiutil")
+        .args(["detach", "-force"])
+        .arg(&mount))
+    .ok();
     copied.context("the disk image does not contain Notas.app")?;
     std::fs::remove_file(&dmg).ok();
 
@@ -283,7 +301,10 @@ mod tests {
         assert_eq!(release.version, "0.1.3");
         assert_eq!(release.notes, "Liquid Glass.");
         assert_eq!(release.dmg_url, "https://x/Notas.dmg");
-        assert_eq!(release.page_url, "https://github.com/x/y/releases/tag/v0.1.3");
+        assert_eq!(
+            release.page_url,
+            "https://github.com/x/y/releases/tag/v0.1.3"
+        );
     }
 
     #[test]

@@ -181,7 +181,12 @@ pub fn crop(svg: &str, region: &Rect, scale: f32, background: u32) -> Option<Str
     for attribute in ["viewBox", "width", "height"] {
         root = without_attribute(&root, attribute);
     }
-    let Rect { x, y, width, height } = *region;
+    let Rect {
+        x,
+        y,
+        width,
+        height,
+    } = *region;
     Some(format!(
         "{root} viewBox=\"{x} {y} {width} {height}\" width=\"{}\" height=\"{}\">\
          <rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\" fill=\"{}\"/>{}",
@@ -210,9 +215,9 @@ fn parse_hex(color: &str) -> Option<u32> {
     let value = u32::from_str_radix(digits, 16).ok()?;
     match digits.len() {
         6 => Some(value),
-        3 => Some(
-            ((value & 0xf00) * 0x1100) | ((value & 0x0f0) * 0x110) | ((value & 0x00f) * 0x11),
-        ),
+        3 => {
+            Some(((value & 0xf00) * 0x1100) | ((value & 0x0f0) * 0x110) | ((value & 0x00f) * 0x11))
+        }
         _ => None,
     }
 }
@@ -304,7 +309,12 @@ fn declarations(style: &str) -> Vec<&str> {
     parts
 }
 
-fn flatten_tag(tag: &str, variables: &HashMap<String, String>, palette: &Palette, out: &mut String) {
+fn flatten_tag(
+    tag: &str,
+    variables: &HashMap<String, String>,
+    palette: &Palette,
+    out: &mut String,
+) {
     let Some((style, range)) = style_attribute(tag) else {
         out.push_str(&resolve(tag, variables, palette));
         return;
@@ -471,7 +481,11 @@ mod tests {
     fn long_diagrams_turn_vertical_instead_of_overflowing() {
         let mut source = String::from("flowchart LR\n");
         for i in 0..14 {
-            source += &format!(" N{i}[Node number {i}] --> N{}[Node number {}]\n", i + 1, i + 1);
+            source += &format!(
+                " N{i}[Node number {i}] --> N{}[Node number {}]\n",
+                i + 1,
+                i + 1
+            );
         }
         for width in [362., 720., 920.] {
             let diagram = render(&source, Some(width)).unwrap();
@@ -492,7 +506,12 @@ mod tests {
     #[test]
     fn crop_reframes_the_root_and_paints_a_background() {
         let svg = r##"<svg class="pele" viewBox="0 0 100 50" width="100" height="50"><text>a</text></svg>"##;
-        let region = Rect { x: 10., y: 5., width: 20., height: 10. };
+        let region = Rect {
+            x: 10.,
+            y: 5.,
+            width: 20.,
+            height: 10.,
+        };
         assert_eq!(
             crop(svg, &region, 4., 0xffffff).unwrap(),
             r##"<svg class="pele" viewBox="10 5 20 10" width="80" height="40"><rect x="10" y="5" width="20" height="10" fill="#ffffff"/><text>a</text></svg>"##,
@@ -514,7 +533,12 @@ mod tests {
     #[test]
     fn links_are_dropped() {
         let source = "flowchart LR\n A --> B\n click A \"https://example.com\"\n";
-        assert!(!render(source, Some(720.)).unwrap().svg.contains("example.com"));
+        assert!(
+            !render(source, Some(720.))
+                .unwrap()
+                .svg
+                .contains("example.com")
+        );
     }
 
     #[test]

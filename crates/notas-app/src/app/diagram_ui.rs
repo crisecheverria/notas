@@ -25,10 +25,7 @@ struct DiagramKey {
 }
 
 enum Shown {
-    Image {
-        image: Arc<RenderImage>,
-        width: f32,
-    },
+    Image { image: Arc<RenderImage>, width: f32 },
     Failed(String),
 }
 
@@ -203,7 +200,8 @@ impl NotasApp {
             }
             let drawn = {
                 let key = key.clone();
-                cx.background_spawn(async move { draw(&key, renderer) }).await
+                cx.background_spawn(async move { draw(&key, renderer) })
+                    .await
             };
             this.update(cx, |this, cx| {
                 let replaced = match this.diagrams.get_mut().get_mut(slot) {

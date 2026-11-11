@@ -29,7 +29,10 @@ pub fn as_url(text: &str) -> Option<String> {
         .or_else(|| text.strip_prefix("http://"))?;
     let valid = !rest.is_empty()
         && !text.chars().any(char::is_whitespace)
-        && rest.split('/').next().is_some_and(|host| host.contains('.'));
+        && rest
+            .split('/')
+            .next()
+            .is_some_and(|host| host.contains('.'));
     valid.then(|| text.to_string())
 }
 
@@ -39,7 +42,9 @@ pub fn fetch(url: &str) -> Result<Article> {
     let mut url = url.to_string();
     let mut html = download(&url)?;
     for _ in 0..2 {
-        let Some(next) = meta_refresh(&html, &url) else { break };
+        let Some(next) = meta_refresh(&html, &url) else {
+            break;
+        };
         html = download(&next)?;
         url = next;
     }
@@ -75,7 +80,9 @@ fn download(url: &str) -> Result<String> {
 /// made absolute against `base`.
 fn meta_refresh(html: &str, base: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
-    let tag_start = lower.find("http-equiv=\"refresh\"").or_else(|| lower.find("http-equiv='refresh'"))?;
+    let tag_start = lower
+        .find("http-equiv=\"refresh\"")
+        .or_else(|| lower.find("http-equiv='refresh'"))?;
     let open = lower[..tag_start].rfind('<')?;
     let close = open + lower[open..].find('>')?;
     let tag = &html[open..close];
@@ -98,7 +105,10 @@ fn meta_refresh(html: &str, base: &str) -> Option<String> {
     if target.starts_with('/') {
         Some(format!("{}{target}", &base[..origin_end]))
     } else {
-        let dir_end = base.rfind('/').filter(|&i| i >= scheme_end).unwrap_or(base.len());
+        let dir_end = base
+            .rfind('/')
+            .filter(|&i| i >= scheme_end)
+            .unwrap_or(base.len());
         Some(format!("{}/{target}", &base[..dir_end]))
     }
 }
@@ -112,7 +122,9 @@ pub fn extract(html: &str, url: &str) -> Result<Article> {
         .context("no readable article found on the page")?;
 
     let converter = htmd::HtmlToMarkdown::builder()
-        .skip_tags(vec!["script", "style", "noscript", "iframe", "form", "button"])
+        .skip_tags(vec![
+            "script", "style", "noscript", "iframe", "form", "button",
+        ])
         .build();
     let markdown = converter
         .convert(&article.content)
@@ -140,7 +152,11 @@ pub fn extract(html: &str, url: &str) -> Result<Article> {
 
 /// The note body: a source line, then the article.
 pub fn note_body(article: &Article) -> String {
-    let mut source = format!("> [{}]({})", article.site.as_deref().unwrap_or("Source"), article.url);
+    let mut source = format!(
+        "> [{}]({})",
+        article.site.as_deref().unwrap_or("Source"),
+        article.url
+    );
     if let Some(byline) = &article.byline {
         source.push_str(&format!(" · {byline}"));
     }
@@ -224,12 +240,17 @@ mod tests {
     fn note_body_starts_with_the_source() {
         let article = extract(PAGE, "https://bun.com/blog/rust").unwrap();
         let body = note_body(&article);
-        assert!(body.starts_with("> [Bun](https://bun.com/blog/rust) · Jarred Sumner · 1 min read\n\n"));
+        assert!(
+            body.starts_with("> [Bun](https://bun.com/blog/rust) · Jarred Sumner · 1 min read\n\n")
+        );
     }
 
     #[test]
     fn recognises_a_pasted_link() {
-        assert_eq!(as_url(" https://bun.com/blog/x \n").as_deref(), Some("https://bun.com/blog/x"));
+        assert_eq!(
+            as_url(" https://bun.com/blog/x \n").as_deref(),
+            Some("https://bun.com/blog/x")
+        );
         assert!(as_url("http://example.com").is_some());
         assert!(as_url("see https://bun.com").is_none());
         assert!(as_url("https://localhost").is_none());
@@ -240,11 +261,20 @@ mod tests {
     #[test]
     fn follows_meta_refresh_redirects() {
         let page = r#"<html><head><meta http-equiv="refresh" content="0; url=https://a.com/new/"></head></html>"#;
-        assert_eq!(meta_refresh(page, "https://a.com/old").as_deref(), Some("https://a.com/new/"));
+        assert_eq!(
+            meta_refresh(page, "https://a.com/old").as_deref(),
+            Some("https://a.com/new/")
+        );
         let page = r#"<META HTTP-EQUIV="Refresh" CONTENT="0;URL='/moved'">"#;
-        assert_eq!(meta_refresh(page, "https://a.com/x/y").as_deref(), Some("https://a.com/moved"));
+        assert_eq!(
+            meta_refresh(page, "https://a.com/x/y").as_deref(),
+            Some("https://a.com/moved")
+        );
         let page = r#"<meta http-equiv="refresh" content="0; url=next.html">"#;
-        assert_eq!(meta_refresh(page, "https://a.com/x/y").as_deref(), Some("https://a.com/x/next.html"));
+        assert_eq!(
+            meta_refresh(page, "https://a.com/x/y").as_deref(),
+            Some("https://a.com/x/next.html")
+        );
         assert_eq!(meta_refresh("<p>no redirect</p>", "https://a.com/"), None);
     }
 

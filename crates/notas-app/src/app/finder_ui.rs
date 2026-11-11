@@ -566,69 +566,82 @@ impl NotasApp {
             "↑↓ move · ⏎ open · ⇧⏎ move note · esc close"
         };
 
-        super::modal::backdrop_motion("finder-motion", shown, div()
-            .id("finder-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(90.))
-            .bg(gpui_kit::hsla(0., 0., 0., 0.6))
-            .on_click(cx.listener(|this, _, window, cx| this.close_finder(window, cx)))
-            .child(
-                // Same card as every other popup, without the padding: the
-                // input and the list run edge to edge.
-                super::modal::card_motion("finder-card-motion", shown, self.modal_card("finder-card", 680., cx)
-                    .gap_0()
-                    .p_0()
-                    .overflow_hidden()
-                    .child(
-                        div().p_3().border_b_1().border_color(theme.border.opacity(0.5)).child(
-                            Input::new(&finder.input)
-                                .appearance(false)
-                                .prefix(Icon::new(IconName::Search).small()),
-                        ),
-                    )
-                    .when_some(finder.moving.as_ref(), |d, (_, title)| {
-                        d.child(
-                            div()
-                                .px_4()
-                                .py_1p5()
-                                .text_xs()
-                                .bg(theme.muted)
-                                .text_color(theme.muted_foreground)
-                                .child(format!("Moving “{title}”")),
-                        )
-                    })
-                    .child(if finder.rows.is_empty() {
-                        div()
-                            .p_6()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("No results")
-                            .into_any_element()
-                    } else {
-                        div()
-                            .id("finder-list")
-                            .track_scroll(&finder.scroll)
-                            .overflow_y_scroll()
-                            .max_h(px(420.))
-                            .p_1()
-                            .children(rows)
-                            .into_any_element()
-                    })
-                    .child(
-                        div()
-                            .px_4()
-                            .py_1p5()
-                            .border_t_1()
-                            .border_color(theme.border.opacity(0.5))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(hint),
-                    ), 12.),
-            ))
-            .into_any_element()
+        super::modal::backdrop_motion(
+            "finder-motion",
+            shown,
+            div()
+                .id("finder-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_start()
+                .justify_center()
+                .pt(px(90.))
+                .bg(gpui_kit::hsla(0., 0., 0., 0.6))
+                .on_click(cx.listener(|this, _, window, cx| this.close_finder(window, cx)))
+                .child(
+                    // Same card as every other popup, without the padding: the
+                    // input and the list run edge to edge.
+                    super::modal::card_motion(
+                        "finder-card-motion",
+                        shown,
+                        self.modal_card("finder-card", 680., cx)
+                            .gap_0()
+                            .p_0()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .p_3()
+                                    .border_b_1()
+                                    .border_color(theme.border.opacity(0.5))
+                                    .child(
+                                        Input::new(&finder.input)
+                                            .appearance(false)
+                                            .prefix(Icon::new(IconName::Search).small()),
+                                    ),
+                            )
+                            .when_some(finder.moving.as_ref(), |d, (_, title)| {
+                                d.child(
+                                    div()
+                                        .px_4()
+                                        .py_1p5()
+                                        .text_xs()
+                                        .bg(theme.muted)
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("Moving “{title}”")),
+                                )
+                            })
+                            .child(if finder.rows.is_empty() {
+                                div()
+                                    .p_6()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child("No results")
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .id("finder-list")
+                                    .track_scroll(&finder.scroll)
+                                    .overflow_y_scroll()
+                                    .max_h(px(420.))
+                                    .p_1()
+                                    .children(rows)
+                                    .into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .px_4()
+                                    .py_1p5()
+                                    .border_t_1()
+                                    .border_color(theme.border.opacity(0.5))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(hint),
+                            ),
+                        12.,
+                    ),
+                ),
+        )
+        .into_any_element()
     }
 }

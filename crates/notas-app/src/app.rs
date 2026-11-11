@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _, Theme, ThemeMode,
+    ActiveTheme as _, Icon, ResizableState, Selectable as _, Sizable as _, StyledExt as _, Theme,
+    ThemeMode,
     button::{Button, ButtonVariants as _},
-    ResizableState, h_flex, h_resizable,
+    h_flex, h_resizable,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     resizable_panel,
     text::TextView,
@@ -154,7 +155,12 @@ pub struct NotasApp {
 }
 
 impl NotasApp {
-    pub fn new(vault: Arc<Vault>, glass: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        vault: Arc<Vault>,
+        glass: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search  (tag:x  book:y  status:active)")
         });
@@ -893,7 +899,13 @@ impl NotasApp {
         self.toggle_pin(cx);
     }
 
-    fn move_note_to(&mut self, id: &str, notebook: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn move_note_to(
+        &mut self,
+        id: &str,
+        notebook: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.save(cx);
         match self.vault.update_note(
             id,
@@ -967,22 +979,24 @@ impl NotasApp {
             let accent = cx.theme().sidebar_accent;
             books = books.child(
                 item(
-                format!("book-{}", book.path).into(),
-                if depth == 0 {
-                    IconName::Notebook
-                } else {
-                    IconName::Folder
-                },
-                book.name.clone().into(),
-                book.note_count,
-                depth,
-                Section::Notebook(book.path.clone()),
-                cx,
-            )
+                    format!("book-{}", book.path).into(),
+                    if depth == 0 {
+                        IconName::Notebook
+                    } else {
+                        IconName::Folder
+                    },
+                    book.name.clone().into(),
+                    book.note_count,
+                    depth,
+                    Section::Notebook(book.path.clone()),
+                    cx,
+                )
                 .drag_over::<DraggedNote>(move |d, _, _, _| d.bg(accent))
-                .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
-                    this.move_note_to(&dragged.id, &target, window, cx)
-                })),
+                .on_drop(cx.listener(
+                    move |this, dragged: &DraggedNote, window, cx| {
+                        this.move_note_to(&dragged.id, &target, window, cx)
+                    },
+                )),
             );
         }
         let mut tags = v_flex().gap_px();
@@ -1012,9 +1026,15 @@ impl NotasApp {
         let theme = cx.theme();
         v_flex()
             .size_full()
-            .bg(if self.glass { gpui::transparent_black() } else { theme.sidebar })
+            .bg(if self.glass {
+                gpui::transparent_black()
+            } else {
+                theme.sidebar
+            })
             .text_color(theme.sidebar_foreground)
-            .when(!self.glass, |d| d.border_r_1().border_color(theme.sidebar_border))
+            .when(!self.glass, |d| {
+                d.border_r_1().border_color(theme.sidebar_border)
+            })
             .child(
                 h_flex()
                     .px_3()
@@ -1112,12 +1132,11 @@ impl NotasApp {
         let blank = || div().into_any_element();
 
         // Same spring, same target: stays in step with the group's slide.
-        let editor = div()
-            .size_full()
-            .child(self.render_editor(cx))
-            .with_spring("panes-editor", spring(), move |d, phase| {
-                d.pr(side_width * phase.0)
-            });
+        let editor = div().size_full().child(self.render_editor(cx)).with_spring(
+            "panes-editor",
+            spring(),
+            move |d, phase| d.pr(side_width * phase.0),
+        );
 
         let group = h_resizable("main")
             .with_state(&self.layout)
@@ -1125,13 +1144,21 @@ impl NotasApp {
                 resizable_panel()
                     .size(px(SIDEBAR_WIDTH))
                     .size_range(px(160.)..px(400.))
-                    .child(if hidden { blank() } else { self.render_sidebar(cx) }),
+                    .child(if hidden {
+                        blank()
+                    } else {
+                        self.render_sidebar(cx)
+                    }),
             )
             .child(
                 resizable_panel()
                     .size(px(LIST_WIDTH))
                     .size_range(px(220.)..px(560.))
-                    .child(if hidden { blank() } else { self.render_note_list(cx).into_any_element() }),
+                    .child(if hidden {
+                        blank()
+                    } else {
+                        self.render_note_list(cx).into_any_element()
+                    }),
             )
             .child(resizable_panel().child(editor));
 
@@ -1417,7 +1444,9 @@ impl NotasApp {
                             .icon(IconName::ALargeSmall)
                             .selected(self.reader_settings_open())
                             .tooltip("Reading settings")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_reader_settings(cx))),
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.toggle_reader_settings(cx)),
+                            ),
                     )
                     .child(
                         Button::new("reader-notebook")
@@ -1552,14 +1581,17 @@ impl NotasApp {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.drop_attachments(paths, window, cx)
             }))
-            .child(Editor::new(&self.editor).appearance(false).h_full().on_paste(
-                move |item, window, cx| {
-                    this.update(cx, |this, cx| {
-                        this.paste_article_link(item, window, cx)
-                            || this.paste_attachments(item, window, cx)
-                    })
-                },
-            ));
+            .child(
+                Editor::new(&self.editor)
+                    .appearance(false)
+                    .h_full()
+                    .on_paste(move |item, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.paste_article_link(item, window, cx)
+                                || this.paste_attachments(item, window, cx)
+                        })
+                    }),
+            );
 
         let body = match self.mode {
             ViewMode::Edit => editor.into_any_element(),
@@ -1645,60 +1677,66 @@ impl NotasApp {
         };
 
         let shown = self.mcp.shown();
-        modal::backdrop_motion("mcp-motion", shown, modal::modal_backdrop("mcp-backdrop")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.set_presence(modal::mcp, false, None, cx);
-            }))
-            .child(modal::card_motion("mcp-card-motion", shown,
-                self.modal_card("mcp-card", 680., cx)
-                    .max_h(px(640.))
-                    .overflow_y_scroll()
-                    .child(modal::modal_header(
-                        IconName::Plug,
-                        modal::TINT_ORANGE,
-                        "MCP Server",
-                        Some("Let agents such as Claude Code read and edit this vault.".into()),
-                        Some(modal::close_button("mcp-close").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.set_presence(modal::mcp, false, None, cx);
-                            },
-                        ))),
-                        &theme,
-                    ))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "Notas ships an MCP server (notas-mcp) that lets agents such as Claude \
+        modal::backdrop_motion(
+            "mcp-motion",
+            shown,
+            modal::modal_backdrop("mcp-backdrop")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_presence(modal::mcp, false, None, cx);
+                }))
+                .child(modal::card_motion(
+                    "mcp-card-motion",
+                    shown,
+                    self.modal_card("mcp-card", 680., cx)
+                        .max_h(px(640.))
+                        .overflow_y_scroll()
+                        .child(modal::modal_header(
+                            IconName::Plug,
+                            modal::TINT_ORANGE,
+                            "MCP Server",
+                            Some("Let agents such as Claude Code read and edit this vault.".into()),
+                            Some(modal::close_button("mcp-close").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.set_presence(modal::mcp, false, None, cx);
+                                },
+                            ))),
+                            &theme,
+                        ))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(
+                            "Notas ships an MCP server (notas-mcp) that lets agents such as Claude \
                              Code list, read, create, patch and search your notes. It runs over \
                              stdio: your MCP client starts it on demand, so there is no port or \
                              password to configure. Changes agents make appear here live.",
-                    ))
-                    .child(block("copy-vault", "Vault", vault.clone(), cx))
-                    .child(block("copy-bin", "Server binary", bin.clone(), cx))
-                    .when(!found, |d| {
-                        d.child(div().text_sm().text_color(theme.danger).child(
-                            "notas-mcp was not found next to this app. Build it with \
-                             `cargo build -p notas-mcp` (or --release).",
                         ))
-                    })
-                    .child(block("copy-claude", "Add to Claude Code", claude_cmd, cx))
-                    .child(block(
-                        "copy-json",
-                        "Generic MCP client config (JSON)",
-                        json,
-                        cx,
-                    ))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_sm().font_semibold().child("Tools"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tools),
-                            ),
-                    ),
-                16.,
-            )))
+                        .child(block("copy-vault", "Vault", vault.clone(), cx))
+                        .child(block("copy-bin", "Server binary", bin.clone(), cx))
+                        .when(!found, |d| {
+                            d.child(div().text_sm().text_color(theme.danger).child(
+                                "notas-mcp was not found next to this app. Build it with \
+                             `cargo build -p notas-mcp` (or --release).",
+                            ))
+                        })
+                        .child(block("copy-claude", "Add to Claude Code", claude_cmd, cx))
+                        .child(block(
+                            "copy-json",
+                            "Generic MCP client config (JSON)",
+                            json,
+                            cx,
+                        ))
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(div().text_sm().font_semibold().child("Tools"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tools),
+                                ),
+                        ),
+                    16.,
+                )),
+        )
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1776,7 +1814,11 @@ impl NotasApp {
 
     /// Solid color around the floating sidebar panel (0xRRGGBB).
     fn chrome_hex(&self, cx: &App) -> u32 {
-        if cx.theme().is_dark() { 0x161618 } else { 0xe9e9eb }
+        if cx.theme().is_dark() {
+            0x161618
+        } else {
+            0xe9e9eb
+        }
     }
 }
 
@@ -1805,7 +1847,11 @@ impl Render for NotasApp {
             .on_action(cx.listener(Self::on_toggle_vim))
             .on_action(cx.listener(Self::on_toggle_full_width))
             .relative()
-            .bg(if self.glass { gpui::transparent_black() } else { cx.theme().background })
+            .bg(if self.glass {
+                gpui::transparent_black()
+            } else {
+                cx.theme().background
+            })
             .text_color(cx.theme().foreground)
             .child(self.render_panes(cx))
             .child(self.render_status_bar(cx))

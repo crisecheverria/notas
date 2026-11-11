@@ -429,7 +429,9 @@ mod tests {
     #[test]
     fn prices_are_not_math() {
         assert_eq!(
-            preview_markdown("poured [$425 billion](https://x.com) in 2025, up from $328 billion\n"),
+            preview_markdown(
+                "poured [$425 billion](https://x.com) in 2025, up from $328 billion\n"
+            ),
             "poured [\\$425 billion](https://x.com) in 2025, up from \\$328 billion\n"
         );
         // Real math, escaped dollars, display math and code are untouched.
