@@ -3,6 +3,7 @@
 
 use gpui_kit::component::input::Position;
 
+use super::reader_ui::count_label;
 use super::*;
 use crate::finder::{self, Ranker, Source};
 
@@ -275,7 +276,7 @@ impl NotasApp {
                             };
                             row(
                                 b.path.clone(),
-                                format!("{} notes", b.note_count),
+                                count_label(b.note_count, "note", "notes"),
                                 r.indices,
                                 IconName::Notebook,
                                 action,
@@ -292,7 +293,7 @@ impl NotasApp {
                     let (tag, count) = r.item;
                     row(
                         tag.clone(),
-                        format!("{count} notes"),
+                        count_label(*count, "note", "notes"),
                         r.indices,
                         IconName::Hash,
                         Action::Section(Section::Tag(tag.clone())),
@@ -525,7 +526,7 @@ impl NotasApp {
                 .when(selected, |d| d.bg(theme.list_active))
                 .when(!selected, |d| d.hover(|d| d.bg(theme.list_hover)))
                 .child(
-                    Icon::new(row.icon.clone())
+                    Icon::new(row.icon)
                         .small()
                         .text_color(theme.muted_foreground),
                 )

@@ -170,6 +170,7 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(window: &mut Window, cx: &mut Context<NotasApp>) -> Self {
+        let settings = Settings::load().reader;
         Self {
             pieces: Vec::new(),
             states: Vec::new(),
@@ -183,13 +184,13 @@ impl Reader {
             show_panel: false,
             expanded: HashSet::new(),
             settings_popup: Default::default(),
-            settings: Settings::load().reader,
+            settings,
             size_slider: cx.new(|_| {
                 SliderState::new()
                     .min(ReaderSettings::MIN_SIZE)
                     .max(ReaderSettings::MAX_SIZE)
                     .step(1.)
-                    .default_value(Settings::load().reader.size)
+                    .default_value(settings.size)
             }),
             scroll: ScrollHandle::new(),
             highlight_task: None,
@@ -598,8 +599,8 @@ impl NotasApp {
         if new_body != body {
             self.editor
                 .update(cx, |e, cx| e.set_value(new_body, window, cx));
+            // Refreshes the preview and the reading view, and schedules a save.
             self.on_body_changed(cx);
-            self.sync_reader(cx);
         }
     }
 
@@ -823,7 +824,7 @@ impl NotasApp {
 
     /// Cards are pinned in the margin beside their passages, so a note opens
     /// without the Notebook overview panel; the toolbar button shows it.
-    pub(super) fn show_notebook_if_annotated(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn hide_notebook_panel(&mut self, cx: &mut Context<Self>) {
         self.reader.show_panel = false;
         cx.notify();
     }
@@ -955,7 +956,6 @@ impl NotasApp {
             self.editor
                 .update(cx, |e, cx| e.set_value(body, window, cx));
             self.on_body_changed(cx);
-            self.sync_reader(cx);
         } else {
             let notebook = match &self.section {
                 Section::Notebook(path) => Some(path.clone()),

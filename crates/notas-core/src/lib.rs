@@ -11,7 +11,7 @@
 mod frontmatter;
 mod search;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub use frontmatter::Frontmatter;
-pub use search::SearchHit;
+pub use search::{SearchHit, search as search_notes};
 
 pub const TRASH_DIR: &str = ".trash";
 pub const ATTACHMENTS_DIR: &str = ".attachments";
@@ -167,7 +167,13 @@ impl Vault {
     // ---- notebooks -------------------------------------------------------
 
     pub fn notebooks(&self) -> Result<Vec<Notebook>> {
-        let notes = self.all_notes()?;
+        self.notebooks_in(&self.all_notes()?)
+    }
+
+    /// Notebooks with counts from notes already loaded by [`Vault::all_notes`],
+    /// so callers that need several views of the vault walk it only once more
+    /// (for empty folders) instead of re-reading every note.
+    pub fn notebooks_in(&self, notes: &[Note]) -> Result<Vec<Notebook>> {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for entry in walkdir::WalkDir::new(&self.root)
             .min_depth(1)
@@ -179,7 +185,7 @@ impl Vault {
                 counts.entry(self.rel(entry.path())).or_default();
             }
         }
-        for note in &notes {
+        for note in notes {
             if !note.notebook.is_empty() {
                 *counts.entry(note.notebook.clone()).or_default() += 1;
             }
@@ -258,21 +264,26 @@ impl Vault {
     // ---- notes -----------------------------------------------------------
 
     pub fn list_notes(&self, filter: &NoteFilter, sort: SortBy) -> Result<Vec<NoteMeta>> {
-        let mut notes: Vec<NoteMeta> = self
-            .all_notes()?
-            .into_iter()
-            .filter(|n| filter.matches(n))
-            .map(|n| n.meta())
-            .collect();
-        sort_metas(&mut notes, sort);
-        Ok(notes)
+        Ok(filter_notes(&self.all_notes()?, filter, sort))
     }
 
     pub fn read_note(&self, id: &str) -> Result<Note> {
+        if let Some(note) = self.cached(id) {
+            return Ok(note);
+        }
         self.all_notes()?
             .into_iter()
             .find(|n| n.id == id)
             .ok_or_else(|| anyhow!("note '{id}' not found"))
+    }
+
+    /// The cached copy of note `id` if its file is unchanged since it was
+    /// read, which costs one `stat` instead of a walk of the whole vault.
+    fn cached(&self, id: &str) -> Option<Note> {
+        let cache = self.cache.lock().unwrap();
+        let (path, entry) = cache.iter().find(|(_, e)| e.note.id == id)?;
+        let mtime = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+        (mtime == entry.mtime).then(|| entry.note.clone())
     }
 
     pub fn create_note(&self, new: NewNote) -> Result<Note> {
@@ -394,13 +405,7 @@ impl Vault {
     }
 
     pub fn tags(&self) -> Result<Vec<(String, usize)>> {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for note in self.all_notes()? {
-            for tag in note.tags {
-                *counts.entry(tag).or_default() += 1;
-            }
-        }
-        Ok(counts.into_iter().collect())
+        Ok(tag_counts(&self.all_notes()?))
     }
 
     /// Adds and removes tags on a note in one step.
@@ -426,13 +431,15 @@ impl Vault {
             .iter()
             .find(|n| n.id == id)
             .ok_or_else(|| anyhow!("note '{id}' not found"))?;
-        let wiki = format!("[[{}", target.title.to_lowercase());
+        // `[[Title]]` or `[[Title|label]]`, but not `[[Title and more]]`.
+        let title = target.title.to_lowercase();
+        let links = [format!("[[{title}]]"), format!("[[{title}|")];
         let mut metas: Vec<NoteMeta> = notes
             .iter()
             .filter(|n| n.id != target.id)
             .filter(|n| {
                 let body = n.body.to_lowercase();
-                body.contains(&wiki) || n.body.contains(&target.id)
+                links.iter().any(|link| body.contains(link)) || n.body.contains(&target.id)
             })
             .map(Note::meta)
             .collect();
@@ -446,7 +453,7 @@ impl Vault {
 
     /// Every note in the vault, outside hidden directories.
     pub fn all_notes(&self) -> Result<Vec<Note>> {
-        let mut seen = Vec::new();
+        let mut seen = HashSet::new();
         let mut notes = Vec::new();
         let mut cache = self.cache.lock().unwrap();
         for entry in walkdir::WalkDir::new(&self.root)
@@ -461,15 +468,16 @@ impl Vault {
                 continue;
             }
             let path = entry.path().to_path_buf();
-            let mtime = entry.metadata()?.modified()?;
-            seen.push(path.clone());
+            let metadata = entry.metadata()?;
+            let mtime = metadata.modified()?;
+            seen.insert(path.clone());
             if let Some(hit) = cache.get(&path)
                 && hit.mtime == mtime
             {
                 notes.push(hit.note.clone());
                 continue;
             }
-            let note = self.load(&path, entry.metadata()?.created().ok())?;
+            let note = self.load(&path, metadata.created().ok())?;
             cache.insert(
                 path,
                 CacheEntry {
@@ -641,6 +649,43 @@ impl NoteFilter {
         }
         !self.pinned_only || note.pinned
     }
+}
+
+/// The notes matching `filter`, sorted, from notes already loaded by
+/// [`Vault::all_notes`].
+pub fn filter_notes(notes: &[Note], filter: &NoteFilter, sort: SortBy) -> Vec<NoteMeta> {
+    let mut metas: Vec<NoteMeta> = notes
+        .iter()
+        .filter(|n| filter.matches(n))
+        .map(Note::meta)
+        .collect();
+    sort_metas(&mut metas, sort);
+    metas
+}
+
+/// Every tag with the number of notes carrying it. Tags differing only in
+/// case count as one, shown in their most common spelling.
+pub fn tag_counts(notes: &[Note]) -> Vec<(String, usize)> {
+    let mut by_tag: BTreeMap<String, BTreeMap<&str, usize>> = BTreeMap::new();
+    for tag in notes.iter().flat_map(|n| &n.tags) {
+        *by_tag
+            .entry(tag.to_lowercase())
+            .or_default()
+            .entry(tag)
+            .or_default() += 1;
+    }
+    by_tag
+        .into_values()
+        .map(|spellings| {
+            let total = spellings.values().sum();
+            // Most common first; ties go to the spelling that sorts first.
+            let (name, _) = spellings
+                .iter()
+                .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+                .expect("a tag has at least one spelling");
+            (name.to_string(), total)
+        })
+        .collect()
 }
 
 fn sort_metas(notes: &mut [NoteMeta], sort: SortBy) {

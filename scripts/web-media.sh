@@ -43,9 +43,9 @@ case "$kind" in
     q -i "$input" -vf "fps=12,scale=960:-1:flags=lanczos,palettegen=stats_mode=diff" "$palette"
     q -i "$input" -i "$palette" \
       -lavfi "fps=12,scale=960:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=4" \
-      "$out/demo.gif"
+      "$out/$NAME.gif"
     rm -f "$palette"
-    ls -lh "$out/demo.gif"
+    ls -lh "$out/$NAME.gif"
     ;;
   image)
     mkdir -p "$(dirname "$out")"

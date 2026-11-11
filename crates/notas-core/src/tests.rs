@@ -133,6 +133,55 @@ fn search_tags_backlinks() {
 }
 
 #[test]
+fn backlinks_need_the_whole_title() {
+    let (_d, v) = vault();
+    let target = v.create_note(new("Rust", "", "Dev", &[])).unwrap();
+    v.create_note(new("A", "see [[Rust]]", "Dev", &[])).unwrap();
+    v.create_note(new("B", "see [[rust|the language]]", "Dev", &[]))
+        .unwrap();
+    v.create_note(new("C", "see [[Rust Tips]]", "Dev", &[]))
+        .unwrap();
+    let mut titles: Vec<_> = v
+        .backlinks(&target.id)
+        .unwrap()
+        .into_iter()
+        .map(|n| n.title)
+        .collect();
+    titles.sort();
+    assert_eq!(titles, vec!["A", "B"]);
+}
+
+#[test]
+fn tags_differing_in_case_are_one_tag() {
+    let (_d, v) = vault();
+    v.create_note(new("A", "", "Inbox", &["rust"])).unwrap();
+    v.create_note(new("B", "", "Inbox", &["rust"])).unwrap();
+    v.create_note(new("C", "", "Inbox", &["Rust", "zig"]))
+        .unwrap();
+    assert_eq!(
+        v.tags().unwrap(),
+        vec![("rust".to_string(), 3), ("zig".to_string(), 1)]
+    );
+}
+
+#[test]
+fn read_note_sees_changes_made_on_disk() {
+    let (_d, v) = vault();
+    let note = v.create_note(new("Live", "before", "Inbox", &[])).unwrap();
+    assert_eq!(v.read_note(&note.id).unwrap().body, "before");
+    let path = v.root().join(&note.path);
+    let raw = fs::read_to_string(&path)
+        .unwrap()
+        .replace("before", "after");
+    // Make sure the modification time moves even on coarse clocks.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&path, raw).unwrap();
+    assert_eq!(v.read_note(&note.id).unwrap().body, "after");
+    v.delete_note(&note.id).unwrap();
+    assert!(v.read_note(&note.id).is_err());
+}
+
+#[test]
 fn rejects_paths_outside_vault() {
     let (_d, v) = vault();
     assert!(v.create_notebook("../escape").is_err());

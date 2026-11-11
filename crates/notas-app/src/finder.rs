@@ -141,7 +141,7 @@ impl Ranker {
                 }
             }
         }
-        out.sort_by(|a, b| b.score.cmp(&a.score));
+        out.sort_by_key(|r| std::cmp::Reverse(r.score));
         out
     }
 }
@@ -179,16 +179,12 @@ pub struct Heading {
 /// Headings and task items of a Markdown body, skipping fenced code.
 pub fn headings(body: &str) -> Vec<Heading> {
     let mut out = Vec::new();
-    let mut in_fence = false;
+    let mut fence = None;
     for (line, raw) in body.lines().enumerate() {
+        if crate::markdown::Fence::track(&mut fence, raw) {
+            continue;
+        }
         let trimmed = raw.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
         let hashes = trimmed.chars().take_while(|&c| c == '#').count();
         if (1..=6).contains(&hashes)
             && let Some(text) = trimmed[hashes..].strip_prefix(' ')
@@ -208,13 +204,10 @@ pub fn headings(body: &str) -> Vec<Heading> {
             if let Some(rest) = trimmed.strip_prefix(marker) {
                 let task = if let Some(t) = rest.strip_prefix("[ ] ") {
                     Some((false, t))
-                } else if let Some(t) = rest
-                    .strip_prefix("[x] ")
-                    .or_else(|| rest.strip_prefix("[X] "))
-                {
-                    Some((true, t))
                 } else {
-                    None
+                    rest.strip_prefix("[x] ")
+                        .or_else(|| rest.strip_prefix("[X] "))
+                        .map(|t| (true, t))
                 };
                 if let Some((done, text)) = task {
                     out.push(Heading {

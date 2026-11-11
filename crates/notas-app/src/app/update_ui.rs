@@ -272,7 +272,7 @@ impl NotasApp {
                                     cx.listener(|this, _, _, cx| this.close_update_panel(cx)),
                                 )
                             }),
-                            &theme,
+                            theme,
                         ))
                         .child(div().text_sm().child(body))
                         .child(actions),

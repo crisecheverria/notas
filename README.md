@@ -27,7 +27,7 @@ Inspired by [Inkdrop](https://www.inkdrop.app): a fast native app instead of Ele
 **Organising and finding**
 - Notebooks are folders (nesting allowed), plus tags, pinned notes, statuses and backlinks
 - `⌘P` fuzzy finder (fzf-style matching): notes, `>` commands, `b` notebooks, `t` tags, `#` headings of the open note, `/` full-text search; `⇧Enter` moves a note to another notebook
-- List search with `tag:`, `book:`, `status:` and `"quoted phrases"`
+- List search with `tag:`, `book:`, `title:`, `status:` and `"quoted phrases"`
 
 **Yours and open**
 - Plain Markdown files with YAML frontmatter; no database, no lock-in

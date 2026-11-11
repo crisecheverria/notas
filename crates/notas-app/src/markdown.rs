@@ -13,25 +13,82 @@
 //!
 //! Fenced code and inline code spans are never touched.
 
+/// An open fenced code block, CommonMark style: three or more backticks or
+/// tildes open it, and a line of at least as many of the same character, and
+/// nothing else, closes it. So a ```` ```` ```` block can show a ```` ``` ````
+/// fence as an example, and `~~~` blocks work like backtick ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fence {
+    marker: char,
+    len: usize,
+}
+
+impl Fence {
+    /// The fence `line` opens, if any.
+    pub fn opens(line: &str) -> Option<Fence> {
+        let trimmed = line.trim_start();
+        let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+        let len = trimmed.chars().take_while(|&c| c == marker).count();
+        // A backtick fence's info string may not contain backticks.
+        if len < 3 || (marker == '`' && trimmed[len..].contains('`')) {
+            return None;
+        }
+        Some(Fence { marker, len })
+    }
+
+    /// Whether `line` closes this fence.
+    pub fn closed_by(self, line: &str) -> bool {
+        let close = line.trim();
+        close.len() >= self.len && close.chars().all(|c| c == self.marker)
+    }
+
+    /// Feeds one line to `fence`, the block open before it, and returns
+    /// whether the line belongs to a block: opening, inside or closing.
+    pub fn track(fence: &mut Option<Fence>, line: &str) -> bool {
+        match *fence {
+            Some(open) => {
+                if open.closed_by(line) {
+                    *fence = None;
+                }
+                true
+            }
+            None => {
+                *fence = Fence::opens(line);
+                fence.is_some()
+            }
+        }
+    }
+}
+
+/// Words in a note for the status bar: its text without the annotations
+/// section, counting only tokens with a letter or digit, so Markdown markers
+/// such as `#`, `-`, `>` and table pipes don't count.
+pub fn word_count(body: &str) -> usize {
+    crate::annotations::split(body)
+        .0
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+        .count()
+}
+
 /// Rewrites `body` for the preview. See the module docs for what changes.
 pub fn preview_markdown(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    let mut in_fence = false;
+    let mut fence = None;
     let mut in_comment = false;
     for line in body.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if !in_comment && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
-            in_fence = !in_fence;
-            if in_fence {
-                out.push_str(&normalize_fence_language(line));
-            } else {
-                out.push_str(line);
+        // A fence can't open inside an HTML comment.
+        if fence.is_some() || !in_comment {
+            let opening = fence.is_none();
+            if Fence::track(&mut fence, line) {
+                if opening {
+                    // Map the language name for the highlighter.
+                    out.push_str(&normalize_fence_language(line));
+                } else {
+                    out.push_str(line);
+                }
+                continue;
             }
-            continue;
-        }
-        if in_fence {
-            out.push_str(line);
-            continue;
         }
         let line = strip_comments(line, &mut in_comment);
         if line.is_empty() {
@@ -55,13 +112,10 @@ pub fn preview_markdown(body: &str) -> String {
 pub fn split_blocks(markdown: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut block = String::new();
-    let mut in_fence = false;
+    let mut fence = None;
     for line in markdown.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-        }
-        if !in_fence && line.trim().is_empty() {
+        Fence::track(&mut fence, line);
+        if fence.is_none() && line.trim().is_empty() {
             if !block.trim().is_empty() {
                 blocks.push(std::mem::take(&mut block));
             }
@@ -76,23 +130,19 @@ pub fn split_blocks(markdown: &str) -> Vec<String> {
     blocks
 }
 
-/// The opening fence (`` ``` `` or `~~~`, as written) of a Mermaid code block.
-pub fn mermaid_fence(line: &str) -> Option<&str> {
-    let trimmed = line.trim_start();
-    let marker = trimmed.chars().next().filter(|c| matches!(c, '`' | '~'))?;
-    let len = trimmed.chars().take_while(|&c| c == marker).count();
-    let info = trimmed[len..].split_whitespace().next()?;
-    (len >= 3 && info.eq_ignore_ascii_case("mermaid")).then(|| &trimmed[..len])
+/// The fence that opens a Mermaid code block on `line`, if it does.
+pub fn mermaid_fence(line: &str) -> Option<Fence> {
+    let fence = Fence::opens(line)?;
+    let info = line.trim_start()[fence.len..].split_whitespace().next()?;
+    info.eq_ignore_ascii_case("mermaid").then_some(fence)
 }
 
 /// Splits what follows an opening `fence` into the block's text and whatever
 /// comes after its closing fence. `None` if the block is never closed.
-pub fn mermaid_body<'a>(text: &'a str, fence: &str) -> Option<(&'a str, &'a str)> {
-    let marker = fence.chars().next()?;
+pub fn mermaid_body(text: &str, fence: Fence) -> Option<(&str, &str)> {
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        let close = line.trim();
-        if close.len() >= fence.len() && close.chars().all(|c| c == marker) {
+        if fence.closed_by(line) {
             return Some((&text[..offset], &text[offset + line.len()..]));
         }
         offset += line.len();
@@ -424,6 +474,38 @@ mod tests {
             ]
         );
         assert!(split_blocks("\n\n  \n").is_empty());
+    }
+
+    #[test]
+    fn fences_close_only_on_a_matching_marker() {
+        // A longer fence can show a shorter one as an example.
+        let md = "````\n```\n\n[[x]]\n````\n\nafter [[y]]\n";
+        assert_eq!(
+            split_blocks(md),
+            vec!["````\n```\n\n[[x]]\n````\n", "after [[y]]\n"]
+        );
+        assert_eq!(
+            preview_markdown(md),
+            "````\n```\n\n[[x]]\n````\n\nafter [y](<notas:y>)\n"
+        );
+        // Tildes don't close backticks, and vice versa.
+        assert_eq!(
+            preview_markdown("~~~zsh\n```\n[[x]]\n~~~\n"),
+            "~~~bash\n```\n[[x]]\n~~~\n"
+        );
+        // Inline code that starts a line is not a fence.
+        assert_eq!(
+            preview_markdown("```a``` and [[x]]\n"),
+            "```a``` and [x](<notas:x>)\n"
+        );
+    }
+
+    #[test]
+    fn words_skip_markup_and_annotations() {
+        let body =
+            "# Title\n\n- one two\n| a | b |\n\n## Annotations\n\n> [!highlight] yellow\n> > two\n";
+        assert_eq!(word_count(body), 5);
+        assert_eq!(word_count(""), 0);
     }
 
     #[test]

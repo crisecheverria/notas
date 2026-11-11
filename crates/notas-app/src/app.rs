@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -103,11 +104,14 @@ pub struct NotasApp {
     notebooks: Vec<Notebook>,
     tags: Vec<(String, usize)>,
     total_notes: usize,
+    pinned_notes: usize,
     notes: Vec<NoteMeta>,
     open: Option<OpenNote>,
     mode: ViewMode,
     dirty: bool,
     preview: SharedString,
+    /// Words in the open note, for the status bar.
+    words: usize,
     diagrams: std::cell::RefCell<Vec<diagram_ui::DiagramSlot>>,
     diagram_column: std::rc::Rc<std::cell::Cell<f32>>,
     diagram_viewer: Option<diagram_viewer::DiagramViewer>,
@@ -162,7 +166,8 @@ impl NotasApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search  (tag:x  book:y  status:active)")
+            InputState::new(window, cx)
+                .placeholder("Search  (tag:x  book:y  title:z  status:active)")
         });
         let title = cx.new(|cx| InputState::new(window, cx).placeholder("Untitled"));
         let tag_input =
@@ -311,11 +316,13 @@ impl NotasApp {
             notebooks: Vec::new(),
             tags: Vec::new(),
             total_notes: 0,
+            pinned_notes: 0,
             notes: Vec::new(),
             open: None,
             mode: ViewMode::Split,
             dirty: false,
             preview: SharedString::default(),
+            words: 0,
             diagrams: Default::default(),
             diagram_column: Default::default(),
             diagram_viewer: None,
@@ -364,9 +371,12 @@ impl NotasApp {
     /// Re-reads sidebar data and the note list for the current section and search.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let result = (|| -> anyhow::Result<()> {
-            self.notebooks = self.vault.notebooks()?;
-            self.tags = self.vault.tags()?;
-            self.total_notes = self.vault.all_notes()?.len();
+            // One read of the vault feeds the sidebar, the list and the search.
+            let all = self.vault.all_notes()?;
+            self.notebooks = self.vault.notebooks_in(&all)?;
+            self.tags = notas_core::tag_counts(&all);
+            self.total_notes = all.len();
+            self.pinned_notes = all.iter().filter(|n| n.pinned).count();
             let filter = match &self.section {
                 Section::All => NoteFilter::default(),
                 Section::Pinned => NoteFilter {
@@ -384,15 +394,15 @@ impl NotasApp {
                 },
             };
             let query = self.search.read(cx).value().trim().to_string();
+            let in_section = notas_core::filter_notes(&all, &filter, SortBy::Updated);
             self.notes = if query.is_empty() {
-                self.vault.list_notes(&filter, SortBy::Updated)?
+                in_section
             } else {
-                let in_section = self.vault.list_notes(&filter, SortBy::Updated)?;
-                self.vault
-                    .search(&query, 1000)?
+                let ids: HashSet<&str> = in_section.iter().map(|n| n.id.as_str()).collect();
+                notas_core::search_notes(&all, &query, usize::MAX)
                     .into_iter()
                     .map(|hit| hit.note)
-                    .filter(|n| in_section.iter().any(|m| m.id == n.id))
+                    .filter(|n| ids.contains(n.id.as_str()))
                     .collect()
             };
             Ok(())
@@ -424,7 +434,7 @@ impl NotasApp {
                 if body_changed {
                     self.editor
                         .update(cx, |e, cx| e.set_value(note.body.clone(), window, cx));
-                    self.preview = preview_markdown(&note.body).into();
+                    self.set_preview(&note.body);
                     self.sync_reader(cx);
                     self.status = "Reloaded: the note was changed outside the app.".into();
                 }
@@ -450,12 +460,32 @@ impl NotasApp {
                 // Deleted or moved to trash elsewhere.
                 self.open = None;
                 self.dirty = false;
-                if let Some(first) = self.notes.first().map(|n| n.id.clone()) {
-                    self.open_note(&first, window, cx);
+                self.autosave = None;
+                match self.notes.first().map(|n| n.id.clone()) {
+                    Some(first) => self.open_note(&first, window, cx),
+                    None => self.clear_editor(window, cx),
                 }
             }
         }
         cx.notify();
+    }
+
+    /// Renders `body` for the Split preview and counts its words.
+    fn set_preview(&mut self, body: &str) {
+        self.preview = preview_markdown(body).into();
+        self.words = crate::markdown::word_count(body);
+    }
+
+    /// Empties the editor, title and tags once no note is open, so nothing
+    /// of a deleted note lingers.
+    fn clear_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.set_value("", window, cx));
+        self.title.update(cx, |s, cx| s.set_value("", window, cx));
+        self.tag_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.set_preview("");
+        self.trim_diagrams(0, cx);
+        self.sync_reader(cx);
     }
 
     fn open_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -478,7 +508,7 @@ impl NotasApp {
             .update(cx, |s, cx| s.set_value(tags.clone(), window, cx));
         self.editor
             .update(cx, |e, cx| e.set_value(note.body.clone(), window, cx));
-        self.preview = preview_markdown(&note.body).into();
+        self.set_preview(&note.body);
         // Another note's diagrams shouldn't show while this note's are drawn.
         self.trim_diagrams(0, cx);
         self.open = Some(OpenNote {
@@ -496,13 +526,13 @@ impl NotasApp {
         // Notes open in the reading view; ⌘E or the mode buttons switch.
         self.mode = ViewMode::Preview;
         self.sync_reader(cx);
-        self.show_notebook_if_annotated(cx);
+        self.hide_notebook_panel(cx);
         cx.notify();
     }
 
     fn on_body_changed(&mut self, cx: &mut Context<Self>) {
         let body = self.editor.read(cx).value();
-        self.preview = preview_markdown(&body).into();
+        self.set_preview(&body);
         self.sync_reader(cx);
         self.mark_dirty(cx);
     }
@@ -586,9 +616,6 @@ impl NotasApp {
                     s.focus(window, cx);
                     s.select_all(window, cx);
                 });
-                if self.mode == ViewMode::Preview {
-                    self.mode = ViewMode::Split;
-                }
             }
             Err(err) => self.status = format!("{err:#}").into(),
         }
@@ -611,14 +638,19 @@ impl NotasApp {
     }
 
     fn delete_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.open.take() else { return };
+        let Some(open) = &self.open else { return };
+        let (id, title) = (open.id.clone(), open.title.clone());
+        // The note stays open, edits and all, unless it really went to the trash.
+        if let Err(err) = self.vault.delete_note(&id) {
+            self.status = format!("Could not move \"{title}\" to .trash: {err:#}").into();
+            cx.notify();
+            return;
+        }
+        self.status = format!("Moved \"{title}\" to .trash").into();
+        self.open = None;
         self.dirty = false;
         self.autosave = None;
-        let index = self.notes.iter().position(|n| n.id == open.id).unwrap_or(0);
-        match self.vault.delete_note(&open.id) {
-            Ok(()) => self.status = format!("Moved \"{}\" to .trash", open.title).into(),
-            Err(err) => self.status = format!("{err:#}").into(),
-        }
+        let index = self.notes.iter().position(|n| n.id == id).unwrap_or(0);
         self.refresh(cx);
         let next = self
             .notes
@@ -627,13 +659,7 @@ impl NotasApp {
             .map(|n| n.id.clone());
         match next {
             Some(id) => self.open_note(&id, window, cx),
-            None => {
-                self.editor.update(cx, |e, cx| e.set_value("", window, cx));
-                self.title.update(cx, |s, cx| s.set_value("", window, cx));
-                self.tag_input
-                    .update(cx, |s, cx| s.set_value("", window, cx));
-                self.preview = SharedString::default();
-            }
+            None => self.clear_editor(window, cx),
         }
         cx.notify();
     }
@@ -700,9 +726,14 @@ impl NotasApp {
         self.create_note(window, cx);
     }
 
+    /// ⌘S saves pending edits. An unchanged note is left alone, so saving
+    /// doesn't bump its date and move it to the top of the list.
     fn on_save(&mut self, _: &SaveNote, _: &mut Window, cx: &mut Context<Self>) {
-        self.dirty = self.dirty || self.open.is_some();
         self.save(cx);
+        if !self.dirty && self.open.is_some() {
+            self.status = "Saved".into();
+            cx.notify();
+        }
     }
 
     fn on_toggle_preview(
@@ -839,7 +870,11 @@ impl NotasApp {
         self.editor
             .update(cx, |editor, cx| editor.insert(markdown, window, cx));
         self.on_body_changed(cx);
-        self.status = format!("Attached {} image(s)", saved.len()).into();
+        self.status = format!(
+            "Attached {}",
+            reader_ui::count_label(saved.len(), "image", "images")
+        )
+        .into();
         cx.notify();
         true
     }
@@ -960,18 +995,6 @@ impl NotasApp {
                 }))
         };
 
-        let pinned = self
-            .vault
-            .list_notes(
-                &NoteFilter {
-                    pinned_only: true,
-                    ..Default::default()
-                },
-                SortBy::Updated,
-            )
-            .map(|n| n.len())
-            .unwrap_or(0);
-
         let mut books = v_flex().gap_px();
         for book in &self.notebooks {
             let depth = book.path.matches('/').count();
@@ -1072,7 +1095,7 @@ impl NotasApp {
                         "pinned".into(),
                         IconName::Pin,
                         "Pinned".into(),
-                        pinned,
+                        self.pinned_notes,
                         0,
                         Section::Pinned,
                         cx,
@@ -1325,10 +1348,9 @@ impl NotasApp {
                                     .child(section_title),
                             )
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{} notes", self.notes.len())),
+                                div().text_xs().text_color(theme.muted_foreground).child(
+                                    reader_ui::count_label(self.notes.len(), "note", "notes"),
+                                ),
                             ),
                     )
                     .child(
@@ -1741,7 +1763,7 @@ impl NotasApp {
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let words = self.preview.split_whitespace().count();
+        let words = self.words;
         h_flex()
             .h(px(26.))
             .px_3()
@@ -1908,13 +1930,13 @@ enum PreviewPiece {
 fn split_images(md: &str, dir: &std::path::Path) -> Vec<PreviewPiece> {
     let mut pieces = Vec::new();
     let mut text = String::new();
-    let mut in_fence = false;
+    let mut fence = None;
     let mut remaining = md;
     while !remaining.is_empty() {
         let end = remaining.find('\n').map_or(remaining.len(), |ix| ix + 1);
         let line = &remaining[..end];
         remaining = &remaining[end..];
-        if !in_fence
+        if fence.is_none()
             && let Some(fence) = crate::markdown::mermaid_fence(line)
             && let Some((source, after)) = crate::markdown::mermaid_body(remaining, fence)
         {
@@ -1928,10 +1950,7 @@ fn split_images(md: &str, dir: &std::path::Path) -> Vec<PreviewPiece> {
             remaining = after;
             continue;
         }
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-        }
-        if in_fence || !line.contains("![") {
+        if crate::markdown::Fence::track(&mut fence, line) || !line.contains("![") {
             text.push_str(line);
             continue;
         }
@@ -2021,6 +2040,14 @@ mod tests {
         let python = "```python\nx\n```\n";
         assert!(
             matches!(&split_images(python, Path::new("/v"))[..], [PreviewPiece::Markdown(t)] if t == python)
+        );
+    }
+
+    #[test]
+    fn images_in_tilde_fences_stay_code() {
+        let md = "~~~\n![c](d.png)\n~~~\n";
+        assert!(
+            matches!(&split_images(md, Path::new("/v"))[..], [PreviewPiece::Markdown(t)] if t == md)
         );
     }
 

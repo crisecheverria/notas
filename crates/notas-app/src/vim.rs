@@ -322,10 +322,10 @@ impl Vim {
                 }
                 return self.repeat_search(false, text);
             }
+            // Backspace on an empty pattern leaves the search, as in Vim.
+            Key::Backspace if query.is_empty() => return self.show(text),
             Key::Backspace => {
-                if query.pop().is_none() {
-                    return self.show(text);
-                }
+                query.pop();
             }
             Key::Char(c) => query.push(c),
             _ => {}
@@ -569,7 +569,7 @@ impl Vim {
 
     // ---- motions ---------------------------------------------------------
 
-    fn motion_cmd(&mut self, mut mot: Mot, text: &str) -> Effect {
+    fn motion_cmd(&mut self, mot: Mot, text: &str) -> Effect {
         let count = self.total_count();
         let explicit = self.explicit_count();
         let from = self.head;
@@ -588,10 +588,6 @@ impl Vim {
         }
 
         let motion = self.compute(mot, count, explicit, text, from, op.is_some());
-        if let Mot::Find { .. } | Mot::RepeatFind { .. } = mot {
-            mot = Mot::Right;
-        }
-        let _ = mot;
         self.apply_motion(op, motion, from, text)
     }
 
@@ -714,11 +710,9 @@ impl Vim {
                 } else {
                     line.saturating_sub(count)
                 };
-                if target == line && (for_op || starts.len() == 1) && count > 0 && line == target {
-                    if for_op && starts.len() > 1 {
-                        // `dj` on the last line (or `dk` on the first) fails in Vim.
-                        return None;
-                    }
+                // `dj` on the last line (or `dk` on the first) fails in Vim.
+                if for_op && target == line && starts.len() > 1 {
+                    return None;
                 }
                 let col = self
                     .want_col
@@ -835,6 +829,7 @@ impl Vim {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn find(
         &self,
         text: &str,
@@ -1103,12 +1098,7 @@ impl Vim {
                 }
             })
             .collect();
-        let cursor = if end < le || end == le {
-            end
-        } else {
-            self.head
-        };
-        self.edit_effect(text, self.head..end, rep, cursor, Mode::Normal)
+        self.edit_effect(text, self.head..end, rep, end, Mode::Normal)
     }
 
     fn join(&mut self, text: &str) -> Effect {

@@ -30,7 +30,7 @@ while [[ $# -gt 0 ]]; do
     --dmg) DMG=1 ;;
     --notarize) NOTARIZE=1 ;;
     --dir) DEST="$2"; shift ;;
-    -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 1 ;;
   esac
   shift

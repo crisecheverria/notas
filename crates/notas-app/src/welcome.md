@@ -20,7 +20,7 @@ flowchart LR
 
 - **Notebooks** are folders. Nesting such as `Work/Meetings` is allowed.
 - **Tags** go in the tag field under the title, separated by commas.
-- Search supports `tag:rust`, `book:Work`, `status:active` and `"quoted phrases"`.
+- Search supports `tag:rust`, `book:Work`, `title:ideas`, `status:active` and `"quoted phrases"`.
 
 ## Agents (MCP)
 
@@ -33,7 +33,9 @@ claude mcp add notas -- /path/to/notas-mcp
 | Shortcut | Action |
 | --- | --- |
 | `⌘N` | New note |
-| `⌘K` | Search |
+| `⌘⇧I` | Import an article from a link |
+| `⌘P` | Find notes, commands, notebooks, tags and headings |
+| `⌘K` | Search the note list |
 | `⌘E` | Toggle preview |
 | `⌘\` | Toggle split view |
 | `⌘⇧P` | Pin / unpin |

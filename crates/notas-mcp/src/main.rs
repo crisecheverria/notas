@@ -201,9 +201,14 @@ impl NotasServer {
             pinned_only: args.pinned.unwrap_or(false),
         };
         let sort = match args.sort.as_deref() {
+            None | Some("updated") => SortBy::Updated,
             Some("created") => SortBy::Created,
             Some("title") => SortBy::Title,
-            _ => SortBy::Updated,
+            Some(other) => {
+                return Err(format!(
+                    "unknown sort '{other}', expected updated, created or title"
+                ));
+            }
         };
         let limit = args.limit.unwrap_or(100);
         json(self.vault.list_notes(&filter, sort).map(|mut notes| {
