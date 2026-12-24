@@ -190,6 +190,10 @@ Optional and off by default. Toggle it with `⌘⇧V`; the choice is saved in `~
 
 **Notas → Check for Updates…** looks for a newer release, and **Download and Install** fetches it, verifies the signature and notarization (and that it comes from the same developer), then restarts into the new version. Notas also checks quietly a few seconds after launch, at most once a day, and shows `Update available` in the status bar when there is one. To turn the automatic check off, set `"check_updates": false` in `~/Library/Application Support/Notas/settings.json`. Builds that are not an installed app (for example `cargo run`) can see updates but not install them.
 
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## License
 
-[MIT](LICENSE). Copyright (c) 2026 Cristian Echeverria.
+[MIT](LICENSE). Copyright (c) 2026 Cristian Echeverria. The licenses of the libraries Notas uses are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt), which is also inside the app.
