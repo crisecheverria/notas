@@ -4326,7 +4326,7 @@ dependencies = [
 
 [[package]]
 name = "notas"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4348,7 +4348,7 @@ dependencies = [
 
 [[package]]
 name = "notas-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4362,7 +4362,7 @@ dependencies = [
 
 [[package]]
 name = "notas-mcp"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "notas-core",

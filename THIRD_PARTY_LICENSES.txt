@@ -5477,9 +5477,9 @@ SOFTWARE.
 MIT License
 
 Used by:
-  - notas 0.1.11
-  - notas-core 0.1.11
-  - notas-mcp 0.1.11
+  - notas 0.1.12
+  - notas-core 0.1.12
+  - notas-mcp 0.1.12
   - accesskit 0.24.1 (https://github.com/AccessKit/accesskit)
   - accesskit_consumer 0.38.0 (https://github.com/AccessKit/accesskit)
   - accesskit_macos 0.26.3 (https://github.com/AccessKit/accesskit)
