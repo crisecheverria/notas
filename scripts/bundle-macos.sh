@@ -60,6 +60,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 echo "==> Assembling $APP"
 cp "$BIN_DIR/notas" "$APP/Contents/MacOS/notas"
 cp "$BIN_DIR/notas-mcp" "$APP/Contents/MacOS/notas-mcp"
+cp LICENSE THIRD_PARTY_LICENSES.txt "$APP/Contents/Resources/"
 
 ICONSET="$(mktemp -d)/Notas.iconset"
 mkdir -p "$ICONSET"
