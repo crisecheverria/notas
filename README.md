@@ -2,6 +2,8 @@
 
 A fast, native Markdown notes app for macOS. Your notes are plain `.md` files in a folder you own, and AI agents can read and edit them if you let them.
 
+![Notas with notebooks and tags on the left, a list of notes, and a note open in the reading view](docs/images/notes.webp)
+
 ## Features
 
 - **Write** in Markdown with live preview, code highlighting, Mermaid diagrams, images and optional Vim mode.
@@ -33,6 +35,8 @@ Notes are saved in `~/Notas`. Notebooks are folders inside it, and deleted notes
 The [guide](docs/guide.md) has all the shortcuts, plus search, Vim mode and the note format.
 
 ## Ask Claude
+
+![An article in Notas with a highlighted passage and an explanation from Claude beside it](docs/images/reading.webp)
 
 Select text in the reading view, then choose **Ask**, **Explain** or **Define**. This needs [Claude Code](https://claude.com/claude-code) installed and signed in; everything else works without it.
 
